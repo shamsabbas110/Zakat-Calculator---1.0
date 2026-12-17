@@ -97,7 +97,7 @@ export default function Admin() {
 
   if (step === 'auth') {
     return (
-      <div style={{ minHeight: '100vh', width: '100%', display: 'flex', alignItems: 'center', justifyContent: 'center', background: '#09090b', padding: '1rem' }}>
+      <div style={{ flex: 1, minHeight: '100%', width: '100%', display: 'flex', alignItems: 'center', justifyContent: 'center', background: '#09090b', padding: '1rem' }}>
         <div className="glass-card" style={{ width: '100%', maxWidth: '400px', padding: 'clamp(1.75rem, 5vw, 3rem)', background: '#121214', borderRadius: '1.5rem', border: '1px solid #27272a', textAlign: 'center' }}>
             <div style={{ width: '56px', height: '56px', background: 'rgba(16, 185, 129, 0.1)', borderRadius: '1rem', display: 'flex', alignItems: 'center', justifyContent: 'center', margin: '0 auto 1.5rem' }}>
                 <Lock size={28} color="#10b981" />
@@ -123,7 +123,7 @@ export default function Admin() {
   }
 
   return (
-    <div style={{ minHeight: '100vh', width: '100%', background: '#09090b', color: '#f4f4f5', display: 'flex', flexDirection: 'column', overflowY: 'auto', alignItems: 'center', paddingBottom: '3rem' }}>
+    <div style={{ flex: 1, minHeight: '100%', width: '100%', background: '#09090b', color: '#f4f4f5', display: 'flex', flexDirection: 'column', overflowY: 'auto', alignItems: 'center', paddingBottom: '3rem' }}>
       
       {/* HEADER */}
       <div style={{ width: '100%', borderBottom: '1px solid #18181b', background: '#0c0c0e', display: 'flex', justifyContent: 'center', alignItems: 'center', padding: '1rem 0' }}>

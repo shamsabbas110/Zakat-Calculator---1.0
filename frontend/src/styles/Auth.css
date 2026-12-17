@@ -312,4 +312,14 @@
   .auth-title {
     font-size: 1.35rem;
   }
+  .auth-input-icon {
+    left: 0.75rem;
+  }
+  .auth-input {
+    padding: 0.75rem 2.35rem 0.75rem 2.4rem;
+  }
+  .auth-input[type="email"],
+  .auth-input[name="name"] {
+    padding-right: 0.85rem;
+  }
 }

@@ -25,9 +25,18 @@ export default function GoogleLoginButton({ mode = 'login', onSuccess }) {
       return;
     }
 
-    // Function to initialize Google button
-    const initGoogleButton = () => {
+    let lastRenderedWidth = 0;
+
+    // Function to initialize and render Google button sized to available container width
+    const renderGoogleButton = (force = false) => {
       if (window.google?.accounts?.id && buttonRef.current) {
+        const availableWidth = Math.floor(buttonRef.current.clientWidth || 320);
+        const targetWidth = Math.min(320, Math.max(200, availableWidth));
+
+        if (!force && lastRenderedWidth === targetWidth && buttonRef.current.childElementCount > 0) {
+          return;
+        }
+
         try {
           window.google.accounts.id.initialize({
             client_id: clientId,
@@ -35,6 +44,9 @@ export default function GoogleLoginButton({ mode = 'login', onSuccess }) {
             auto_select: false,
             cancel_on_tap_outside: true
           });
+
+          buttonRef.current.innerHTML = '';
+          lastRenderedWidth = targetWidth;
 
           // Render official Google button
           // mode === 'signup' renders "Sign up with Google", mode === 'login' renders "Continue with Google"
@@ -44,7 +56,7 @@ export default function GoogleLoginButton({ mode = 'login', onSuccess }) {
             size: 'large',
             text: mode === 'signup' ? 'signup_with' : 'continue_with',
             shape: 'pill',
-            width: 320,
+            width: targetWidth,
             logo_alignment: 'center'
           });
         } catch (err) {
@@ -54,14 +66,27 @@ export default function GoogleLoginButton({ mode = 'login', onSuccess }) {
       }
     };
 
+    let resizeObserver = null;
+    if (typeof ResizeObserver !== 'undefined' && buttonRef.current) {
+      resizeObserver = new ResizeObserver(() => {
+        if (window.google?.accounts?.id) {
+          renderGoogleButton(false);
+        }
+      });
+      resizeObserver.observe(buttonRef.current);
+    }
+
     if (window.google?.accounts?.id) {
-      initGoogleButton();
+      renderGoogleButton(true);
+      return () => {
+        if (resizeObserver) resizeObserver.disconnect();
+      };
     } else {
       // Check every 200ms up to 5s for the script to load
       const interval = setInterval(() => {
         if (window.google?.accounts?.id) {
           clearInterval(interval);
-          initGoogleButton();
+          renderGoogleButton(true);
         }
       }, 200);
 
@@ -75,6 +100,7 @@ export default function GoogleLoginButton({ mode = 'login', onSuccess }) {
       return () => {
         clearInterval(interval);
         clearTimeout(timeout);
+        if (resizeObserver) resizeObserver.disconnect();
       };
     }
   }, [clientId, mode, handleCredentialResponse]);
@@ -122,6 +148,8 @@ export default function GoogleLoginButton({ mode = 'login', onSuccess }) {
           display: 'flex', 
           justifyContent: 'center', 
           width: '100%', 
+          maxWidth: '100%',
+          overflow: 'hidden',
           minHeight: '44px',
           opacity: loading ? 0.6 : 1,
           pointerEvents: loading ? 'none' : 'auto'

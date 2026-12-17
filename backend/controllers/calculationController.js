@@ -100,8 +100,7 @@ const calculatePastZakat = async (req, res) => {
                 totalPendingZakat += zakatForThisYear;
                 yearlyBreakdown.push({ year: loopYear, hijriDate: pastRate.hijriDate, gregorianDate: pastRate.date, totalWealth: totalWealthAtPoint, nisab: nisab, zakatAmount: zakatForThisYear, status: "Eligible" });
             } else {
-                yearlyBreakdown.push({ year: loopYear, hijriDate: pastRate.hijriDate, gregorianDate: pastRate.date, totalWealth: totalWealthAtPoint, nisab: nisab, zakatAmount: 0, status: "Below Nisab - Cycle Broken" });
-                break; 
+                yearlyBreakdown.push({ year: loopYear, hijriDate: pastRate.hijriDate, gregorianDate: pastRate.date, totalWealth: totalWealthAtPoint, nisab: nisab, zakatAmount: 0, status: "Below Nisab" });
             }
             if (singleYear) break;
             loopYear++;
@@ -139,9 +138,10 @@ const calculatePastZakatBulk = async (req, res) => {
                 break;
             }
 
-            const userCash = parseFloat(wealthArray[i]?.cash) || 0;
-            const userGoldGm = parseFloat(wealthArray[i]?.goldGm) || 0;
-            const userSilverGm = parseFloat(wealthArray[i]?.silverGm) || 0;
+            const yearInputs = Array.isArray(wealthArray) ? wealthArray[i] : null;
+            const userCash = parseFloat(yearInputs?.cash) || 0;
+            const userGoldGm = parseFloat(yearInputs?.goldGm) || 0;
+            const userSilverGm = parseFloat(yearInputs?.silverGm) || 0;
 
             
 const searchString = new RegExp(
@@ -162,8 +162,13 @@ if (!selectedRate) {
 
     yearlyBreakdown.push({
         year: loopYear,
-        status: "Rate Data Missing",
-        zakatAmount: 0
+        hijriDate: `${anniversaryDay} ${anniversaryMonth} ${loopYear} AH`,
+        gregorianDate: gregMoment.toDate(),
+        userWealth: null,
+        nisab: null,
+        zakatAmount: null,
+        rateMissing: true,
+        status: "Rate Data Missing"
     });
 
     continue;
@@ -182,8 +187,7 @@ if (!selectedRate) {
                 totalPendingZakat += zakatForThisYear;
                 yearlyBreakdown.push({ year: loopYear, hijriDate: selectedRate.hijriDate, gregorianDate: selectedRate.date, userWealth: userProvidedWealth, effectiveWealth, nisab, zakatAmount: zakatForThisYear, status: "Eligible" });
             } else {
-                yearlyBreakdown.push({ year: loopYear, hijriDate: selectedRate.hijriDate, gregorianDate: selectedRate.date, userWealth: userProvidedWealth, effectiveWealth, nisab, zakatAmount: 0, status: "Below Nisab - Cycle Broken" });
-                return res.status(200).json({ success: true, cycleBroken: true, totalPendingZakat, yearlyBreakdown });
+                yearlyBreakdown.push({ year: loopYear, hijriDate: selectedRate.hijriDate, gregorianDate: selectedRate.date, userWealth: userProvidedWealth, effectiveWealth, nisab, zakatAmount: 0, status: "Below Nisab" });
             }
         }
         return res.status(200).json({ success: true, cycleBroken: false, totalPendingZakat, yearlyBreakdown });
