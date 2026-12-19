@@ -3,9 +3,8 @@ node_modules/
 
 # Environment Variables
 .env
-.env.local
-.env.development
-.env.production
+.env.*
+!.env.example
 
 # Debugging and Logs
 npm-debug.log*
