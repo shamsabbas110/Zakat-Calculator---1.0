@@ -1,5 +1,5 @@
 import { lazy, Suspense } from 'react';
-import { BrowserRouter as Router, Routes, Route } from 'react-router-dom';
+import { BrowserRouter as Router, Routes, Route, Navigate } from 'react-router-dom';
 import { Loader2 } from 'lucide-react';
 import { AuthProvider } from './context/AuthContext.jsx';
 import ProtectedRoute from './components/ProtectedRoute.jsx';
@@ -13,7 +13,6 @@ const MissedZakat = lazy(() => import('./pages/MissedZakat.jsx'));
 const Admin = lazy(() => import('./pages/Admin.jsx'));
 const Auth = lazy(() => import('./pages/Auth.jsx'));
 const ForgotPassword = lazy(() => import('./pages/ForgotPassword.jsx'));
-const ResetPassword = lazy(() => import('./pages/ResetPassword.jsx'));
 const Profile = lazy(() => import('./pages/Profile.jsx'));
 const NotFound = lazy(() => import('./pages/NotFound.jsx'));
 
@@ -45,7 +44,8 @@ export default function App() {
                 {/* Public Authentication Routes */}
                 <Route path="/auth" element={<Auth />} />
                 <Route path="/forgot-password" element={<ForgotPassword />} />
-                <Route path="/reset-password/:token" element={<ResetPassword />} />
+                <Route path="/reset-password" element={<Navigate to="/forgot-password" replace />} />
+                <Route path="/reset-password/:token" element={<Navigate to="/forgot-password" replace />} />
 
                 {/* Protected User Routes (Require Authentication & Data Isolation) */}
                 <Route 

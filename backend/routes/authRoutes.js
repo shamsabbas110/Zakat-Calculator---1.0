@@ -7,6 +7,7 @@ const {
   getMe,
   updateProfile,
   forgotPassword,
+  verifyResetOtp,
   resetPassword
 } = require('../controllers/authController');
 const { requireAuth } = require('../middleware/authMiddleware');
@@ -15,6 +16,7 @@ const {
   loginLimiter,
   googleAuthLimiter,
   forgotPasswordLimiter,
+  verifyOtpLimiter,
   resetPasswordLimiter
 } = require('../middleware/rateLimiter');
 
@@ -25,8 +27,10 @@ router.post('/google', googleAuthLimiter, googleAuth);
 router.post('/google/login', googleAuthLimiter, (req, res) => { req.body.mode = 'login'; return googleAuth(req, res); });
 router.post('/google/signup', googleAuthLimiter, (req, res) => { req.body.mode = 'signup'; return googleAuth(req, res); });
 
-// Password Reset routes (rate-limited)
+// Password Reset OTP routes (rate-limited)
 router.post('/forgot-password', forgotPasswordLimiter, forgotPassword);
+router.post('/verify-reset-otp', verifyOtpLimiter, verifyResetOtp);
+router.post('/reset-password', resetPasswordLimiter, resetPassword);
 router.post('/reset-password/:token', resetPasswordLimiter, resetPassword);
 
 // Protected routes (require valid JWT)

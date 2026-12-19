@@ -4,6 +4,7 @@
  * Supports configurable providers with delivery disabled pending domain verification.
  */
 
+const nodemailer = require('nodemailer');
 const { maskEmail } = require('./emailService');
 
 // Internal test hook for capturing mock email dispatches in automated test suites
@@ -32,7 +33,103 @@ const escapeHtml = (value) => {
 };
 
 /**
- * Generate a responsive, professional HTML Password Reset Email
+ * Generate a responsive, professional HTML 6-digit OTP Password Reset Email
+ */
+const generatePasswordResetOtpEmailHtml = ({ name, otp }) => {
+  const cleanName = (name && typeof name === 'string') ? name.trim() : '';
+  const escapedName = cleanName ? escapeHtml(cleanName) : '';
+  const greeting = escapedName ? `Assalamu Alaikum, ${escapedName}!` : 'Assalamu Alaikum!';
+  const safeOtp = escapeHtml(typeof otp === 'string' ? otp.trim() : '');
+
+  return `
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Password Reset Verification Code - Zakat Calculator</title>
+  <style>
+    body {
+      margin: 0;
+      padding: 0;
+      background-color: #f8fafc;
+      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
+      color: #334155;
+      -webkit-font-smoothing: antialiased;
+    }
+    table { border-spacing: 0; }
+    td { padding: 0; }
+    @media only screen and (max-width: 600px) {
+      .email-container { width: 100% !important; padding: 16px 12px !important; }
+      .email-card { padding: 24px 20px !important; }
+    }
+  </style>
+</head>
+<body style="margin: 0; padding: 0; background-color: #f8fafc; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; color: #334155;">
+  <table width="100%" border="0" cellpadding="0" cellspacing="0" bgcolor="#f8fafc" style="background-color: #f8fafc; padding: 32px 12px;">
+    <tr>
+      <td align="center">
+        <table class="email-container" width="560" border="0" cellpadding="0" cellspacing="0" style="max-width: 560px; width: 100%;">
+          <tr>
+            <td align="center" style="padding-bottom: 24px;">
+              <h1 style="margin: 0; font-size: 26px; font-weight: 700; color: #166534; letter-spacing: -0.01em;">
+                Zakat Calculator
+              </h1>
+            </td>
+          </tr>
+          <tr>
+            <td class="email-card" bgcolor="#ffffff" style="background-color: #ffffff; border: 1px solid #e2e8f0; border-radius: 12px; padding: 36px 32px; box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.05);">
+              <h2 style="margin: 0 0 16px; font-size: 20px; font-weight: 700; color: #166534; line-height: 1.3;">
+                ${greeting}
+              </h2>
+              <p style="margin: 0 0 16px; font-size: 15px; line-height: 1.6; color: #0f172a;">
+                Use the 6-digit verification code below to reset your Zakat Calculator password:
+              </p>
+              <table width="100%" border="0" cellpadding="0" cellspacing="0" style="margin: 24px 0;">
+                <tr>
+                  <td align="center" style="background-color: #f0fdf4; border: 1px solid #bbf7d0; border-radius: 10px; padding: 18px 16px;">
+                    <span style="font-family: 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace; font-size: 32px; font-weight: 800; letter-spacing: 8px; color: #166534;">
+                      ${safeOtp}
+                    </span>
+                  </td>
+                </tr>
+              </table>
+              <p style="margin: 0 0 20px; font-size: 14px; line-height: 1.6; color: #475569;">
+                This code expires in <strong>5 minutes</strong> and can only be used once. Do not share this code with anyone.
+              </p>
+              <div style="background-color: #f8fafc; border-left: 4px solid #166534; border-radius: 4px; padding: 12px 16px; margin-bottom: 24px;">
+                <p style="margin: 0; font-size: 13px; line-height: 1.5; color: #475569;">
+                  <strong>Note:</strong> If you did not request a password reset, you can safely ignore this email. Your password will remain unchanged.
+                </p>
+              </div>
+              <table border="0" cellpadding="0" cellspacing="0" style="border-top: 1px solid #e2e8f0; width: 100%; padding-top: 20px;">
+                <tr>
+                  <td>
+                    <p style="margin: 0 0 4px; font-size: 14px; color: #64748b;">Warm regards,</p>
+                    <p style="margin: 0; font-size: 15px; font-weight: 600; color: #0f172a;">Team Zakat Calculator</p>
+                  </td>
+                </tr>
+              </table>
+            </td>
+          </tr>
+          <tr>
+            <td align="center" style="padding-top: 24px; padding-bottom: 8px; font-size: 12px; line-height: 1.6; color: #64748b;">
+              <p style="margin: 0 0 4px; font-weight: 600; color: #475569;">Zakat Calculator</p>
+              <p style="margin: 0 0 4px; font-size: 12px; color: #94a3b8;">This is an automated security notification. Please do not reply directly to this email.</p>
+              <p style="margin: 0; font-size: 12px; color: #94a3b8;">© ${new Date().getFullYear()} Zakat Calculator. All rights reserved.</p>
+            </td>
+          </tr>
+        </table>
+      </td>
+    </tr>
+  </table>
+</body>
+</html>
+  `.trim();
+};
+
+/**
+ * Generate a responsive, professional HTML Password Reset Email (legacy link template)
  */
 const generatePasswordResetEmailHtml = ({ name, resetUrl }) => {
   const cleanName = (name && typeof name === 'string') ? name.trim() : '';
@@ -198,6 +295,32 @@ const getEmailDeliveryConfiguration = () => {
     };
   }
 
+  if (provider === 'smtp') {
+    const host = (process.env.SMTP_HOST || '').trim();
+    const rawPort = (process.env.SMTP_PORT || '').trim();
+    const port = Number(rawPort);
+    const user = (process.env.SMTP_USER || '').trim();
+    const pass = (process.env.SMTP_PASS || '').trim();
+    const emailFrom = (process.env.EMAIL_FROM || '').trim();
+
+    const missingEnvVars = [];
+    if (!host) missingEnvVars.push('SMTP_HOST');
+    if (!rawPort || !Number.isInteger(port) || port < 1 || port > 65535) missingEnvVars.push('SMTP_PORT');
+    if (!user) missingEnvVars.push('SMTP_USER');
+    if (!pass) missingEnvVars.push('SMTP_PASS');
+    if (!emailFrom) missingEnvVars.push('EMAIL_FROM');
+
+    if (missingEnvVars.length > 0) {
+      return {
+        active: false,
+        reason: 'missing_email_configuration',
+        missingEnvVars
+      };
+    }
+
+    return { active: true, mode: 'smtp' };
+  }
+
   if (provider === 'resend') {
     const apiKey = (process.env.RESEND_API_KEY || process.env.EMAIL_API_KEY || '').trim();
     const emailFrom = (process.env.EMAIL_FROM || '').trim();
@@ -232,24 +355,31 @@ const getEmailDeliveryConfiguration = () => {
  * @param {string} options.resetUrl - Full reset URL with token
  * @returns {Promise<{ success: boolean, reason?: string, id?: string }>}
  */
-const sendPasswordResetEmail = async ({ email, name, resetUrl }) => {
+const sendPasswordResetEmail = async ({ email, name, otp, resetUrl }) => {
   try {
     if (!email || typeof email !== 'string') {
       return { success: false, reason: 'invalid_email' };
     }
 
-    const html = generatePasswordResetEmailHtml({ name, resetUrl });
+    const html = otp
+      ? generatePasswordResetOtpEmailHtml({ name, otp })
+      : generatePasswordResetEmailHtml({ name, resetUrl });
+    const subject = otp
+      ? 'Password Reset Verification Code - Zakat Calculator'
+      : 'Reset Your Password - Zakat Calculator';
 
     // 1. If a test mock is registered, call it
     if (mockEmailSender) {
-      return await mockEmailSender({ email, name, resetUrl, html });
+      return await mockEmailSender({ email, name, otp, resetUrl, html, subject });
     }
 
     const config = getEmailDeliveryConfiguration();
 
     // 2. Development-only preview (strictly guarded: ONLY in development, NEVER in production)
     if (config.mode === 'dev_preview') {
-      console.log(`[DevResetPreview] Password reset link for ${maskEmail(email)}: ${resetUrl}`);
+      console.log(
+        `[DevResetPreview] Password reset ${otp ? 'OTP' : 'link'} for ${maskEmail(email)}: ${otp || resetUrl}`
+      );
       return {
         success: true,
         status: 'dev_preview_logged'
@@ -267,7 +397,40 @@ const sendPasswordResetEmail = async ({ email, name, resetUrl }) => {
       };
     }
 
-    // 4. Resend HTTP API dispatch when explicitly enabled and configured
+    // 4. Nodemailer SMTP dispatch (e.g. Brevo smtp-relay.brevo.com:587)
+    if (config.mode === 'smtp') {
+      const host = (process.env.SMTP_HOST || '').trim();
+      const port = Number((process.env.SMTP_PORT || '587').trim());
+      const secure = String(process.env.SMTP_SECURE || 'false').trim().toLowerCase() === 'true';
+      const user = (process.env.SMTP_USER || '').trim();
+      const pass = (process.env.SMTP_PASS || '').trim();
+      const from = (process.env.EMAIL_FROM || '').trim();
+
+      const transporter = nodemailer.createTransport({
+        host,
+        port,
+        secure,
+        auth: { user, pass },
+        connectionTimeout: 10000,
+        greetingTimeout: 10000,
+        socketTimeout: 15000
+      });
+
+      const info = await transporter.sendMail({
+        from,
+        to: email,
+        subject,
+        html
+      });
+
+      return {
+        success: true,
+        status: 'dispatched',
+        id: info?.messageId
+      };
+    }
+
+    // 5. Resend HTTP API dispatch when explicitly enabled and configured
     if (config.mode === 'resend') {
       const apiKey = (process.env.RESEND_API_KEY || process.env.EMAIL_API_KEY || '').trim();
       const from = (process.env.EMAIL_FROM || '').trim();
@@ -281,7 +444,7 @@ const sendPasswordResetEmail = async ({ email, name, resetUrl }) => {
         body: JSON.stringify({
           from,
           to: [email],
-          subject: 'Reset Your Password - Zakat Calculator',
+          subject,
           html
         })
       });
@@ -315,6 +478,7 @@ const sendPasswordResetEmail = async ({ email, name, resetUrl }) => {
 
 module.exports = {
   sendPasswordResetEmail,
+  generatePasswordResetOtpEmailHtml,
   generatePasswordResetEmailHtml,
   escapeHtml,
   getEmailDeliveryConfiguration,

@@ -105,7 +105,7 @@ const googleAuthLimiter = createRateLimiter({
   message: 'Too many Google authentication attempts. Please try again after 15 minutes.'
 });
 
-// Specialized limiter for forgot password requests (5 per 15 minutes)
+// Specialized limiter for forgot password OTP requests (5 per 15 minutes)
 const forgotPasswordLimiter = createRateLimiter({
   scope: 'forgot_password',
   windowMs: 15 * 60 * 1000,
@@ -113,7 +113,15 @@ const forgotPasswordLimiter = createRateLimiter({
   message: 'Too many password reset requests from this IP. Please try again after 15 minutes.'
 });
 
-// Specialized limiter for reset password verification (10 per 15 minutes)
+// Specialized limiter for 6-digit OTP verification attempts (15 per 15 minutes per IP)
+const verifyOtpLimiter = createRateLimiter({
+  scope: 'verify_reset_otp',
+  windowMs: 15 * 60 * 1000,
+  max: 15,
+  message: 'Too many OTP verification attempts from this IP. Please try again after 15 minutes.'
+});
+
+// Specialized limiter for reset password completion (10 per 15 minutes)
 const resetPasswordLimiter = createRateLimiter({
   scope: 'reset_password',
   windowMs: 15 * 60 * 1000,
@@ -127,5 +135,6 @@ module.exports = {
   loginLimiter,
   googleAuthLimiter,
   forgotPasswordLimiter,
+  verifyOtpLimiter,
   resetPasswordLimiter
 };

@@ -300,6 +300,89 @@
   margin: 0;
 }
 
+/* OTP Stepper & Controls */
+.otp-steps {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 0.4rem;
+  margin-bottom: 1.35rem;
+}
+
+.otp-step-pill {
+  font-size: 0.72rem;
+  font-weight: 600;
+  color: #6b7280;
+  background: #1a1a1a;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 999px;
+  padding: 0.4rem 0.5rem;
+  text-align: center;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.otp-step-pill.active {
+  color: #f59e0b;
+  border-color: rgba(245, 158, 11, 0.45);
+  background: rgba(245, 158, 11, 0.08);
+}
+
+.otp-step-pill.done {
+  color: #10b981;
+  border-color: rgba(16, 185, 129, 0.35);
+  background: rgba(16, 185, 129, 0.08);
+}
+
+.otp-info-banner {
+  background: rgba(245, 158, 11, 0.08);
+  border: 1px solid rgba(245, 158, 11, 0.25);
+  color: #fde68a;
+  border-radius: 10px;
+  padding: 0.75rem 0.9rem;
+  font-size: 0.8rem;
+  line-height: 1.5;
+  margin-bottom: 1.15rem;
+}
+
+.otp-code-input {
+  text-align: center;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 1.35rem;
+  font-weight: 700;
+  letter-spacing: 0.45rem;
+  padding-left: 2.5rem;
+  padding-right: 1rem;
+}
+
+.auth-secondary-btn {
+  width: 100%;
+  height: 42px;
+  border-radius: 999px;
+  background: #1a1a1a;
+  color: #e5e7eb;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  font-weight: 600;
+  font-size: 0.875rem;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.45rem;
+  cursor: pointer;
+  margin-top: 0.65rem;
+  transition: border-color 0.2s, background 0.2s, opacity 0.2s;
+}
+
+.auth-secondary-btn:hover:not(:disabled) {
+  border-color: rgba(245, 158, 11, 0.5);
+  background: #222222;
+}
+
+.auth-secondary-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
 @media (max-width: 480px) {
   .auth-wrapper {
     padding: 1rem 0.5rem;

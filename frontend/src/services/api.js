@@ -53,6 +53,7 @@ const setupInterceptors = (instance) => {
           !url.includes('/login') && 
           !url.includes('/register') &&
           !url.includes('/forgot-password') &&
+          !url.includes('/verify-reset-otp') &&
           !url.includes('/reset-password')
         ) {
           localStorage.removeItem('zakat_token');
@@ -120,7 +121,7 @@ export const updateUserProfile = async (data) => {
 };
 
 /**
- * Request Password Reset Email
+ * Request Password Reset OTP Email
  * POST /api/auth/forgot-password
  */
 export const forgotPassword = async (email) => {
@@ -129,11 +130,20 @@ export const forgotPassword = async (email) => {
 };
 
 /**
- * Reset Password with Token
- * POST /api/auth/reset-password/:token
+ * Verify 6-Digit Password Reset OTP
+ * POST /api/auth/verify-reset-otp
  */
-export const resetPassword = async (token, password) => {
-  const response = await AUTH_API.post(`/reset-password/${token}`, { password });
+export const verifyResetOtp = async (email, otp) => {
+  const response = await AUTH_API.post('/verify-reset-otp', { email, otp });
+  return response.data;
+};
+
+/**
+ * Reset Password with Short-Lived Reset Authorization Token
+ * POST /api/auth/reset-password
+ */
+export const resetPassword = async (resetToken, password) => {
+  const response = await AUTH_API.post('/reset-password', { resetToken, password });
   return response.data;
 };
 

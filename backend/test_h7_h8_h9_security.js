@@ -13,6 +13,7 @@ const bcrypt = require('bcryptjs');
 const connectDB = require('./config/db');
 const app = require('./app');
 const User = require('./models/User');
+const { clearOtpCooldown } = require('./controllers/authController');
 const {
   getEmailDeliveryConfiguration,
   setMockEmailSender
@@ -41,6 +42,11 @@ async function runTests() {
     ENABLE_DEV_RESET_PREVIEW: process.env.ENABLE_DEV_RESET_PREVIEW,
     RESEND_API_KEY: process.env.RESEND_API_KEY,
     EMAIL_FROM: process.env.EMAIL_FROM,
+    SMTP_HOST: process.env.SMTP_HOST,
+    SMTP_PORT: process.env.SMTP_PORT,
+    SMTP_SECURE: process.env.SMTP_SECURE,
+    SMTP_USER: process.env.SMTP_USER,
+    SMTP_PASS: process.env.SMTP_PASS,
     FRONTEND_URL: process.env.FRONTEND_URL,
     ALLOWED_ORIGINS: process.env.ALLOWED_ORIGINS
   };
@@ -97,7 +103,7 @@ async function runTests() {
       );
       assert.strictEqual(resValid.status, 200);
       assert.ok(dispatched && dispatched.email === localEmail);
-      assert.ok(dispatched.resetUrl.includes('/reset-password/'));
+      assert.ok(/^\d{6}$/.test(dispatched.otp));
 
       dispatched = null;
       const resUnknown = await axios.post(
@@ -110,9 +116,13 @@ async function runTests() {
       assert.strictEqual(dispatched, null);
     });
 
-    await runCase('H7.2: Disabled email provider returns uniform 503 without generating token or leaking account state', async () => {
+    await runCase('H7.2: Disabled email provider returns uniform 503 without generating OTP or leaking account state', async () => {
       setMockEmailSender(null);
-      await User.updateOne({ email: localEmail }, { $unset: { resetPasswordToken: '', resetPasswordExpires: '' } });
+      clearOtpCooldown(localEmail);
+      await User.updateOne(
+        { email: localEmail },
+        { $unset: { resetOtpHash: '', resetOtpSalt: '', resetOtpExpires: '', resetOtpLastSentAt: '', resetPasswordToken: '', resetPasswordExpires: '' } }
+      );
 
       process.env.NODE_ENV = 'production';
       process.env.EMAIL_PROVIDER = 'disabled';
@@ -135,11 +145,11 @@ async function runTests() {
         assert.ok(!errRes.data.resetUrl && !errRes.data.token);
       }
 
-      const dbUser = await User.findOne({ email: localEmail }).select('+resetPasswordToken');
-      assert.ok(!dbUser.resetPasswordToken, 'No reset token should be stored when provider is disabled');
+      const dbUser = await User.findOne({ email: localEmail }).select('+resetOtpHash +resetPasswordToken');
+      assert.ok(!dbUser.resetOtpHash && !dbUser.resetPasswordToken, 'No OTP or reset token should be stored when provider is disabled');
     });
 
-    await runCase('H7.3: Missing email configuration (EMAIL_PROVIDER=resend without keys) refuses 200 lie and returns 503', async () => {
+    await runCase('H7.3: Missing email configuration (EMAIL_PROVIDER=smtp or resend without keys) refuses 200 lie and returns 503', async () => {
       setMockEmailSender(null);
       process.env.NODE_ENV = 'production';
       process.env.EMAIL_PROVIDER = 'resend';
@@ -150,6 +160,18 @@ async function runTests() {
       assert.strictEqual(cfg.active, false);
       assert.strictEqual(cfg.reason, 'missing_email_configuration');
       assert.deepStrictEqual(cfg.missingEnvVars, ['RESEND_API_KEY', 'EMAIL_FROM']);
+
+      process.env.EMAIL_PROVIDER = 'smtp';
+      delete process.env.SMTP_HOST;
+      delete process.env.SMTP_PORT;
+      delete process.env.SMTP_USER;
+      delete process.env.SMTP_PASS;
+      const smtpCfg = getEmailDeliveryConfiguration();
+      assert.strictEqual(smtpCfg.active, false);
+      assert.strictEqual(smtpCfg.reason, 'missing_email_configuration');
+      assert.ok(smtpCfg.missingEnvVars.includes('SMTP_HOST') && smtpCfg.missingEnvVars.includes('SMTP_PASS'));
+
+      process.env.EMAIL_PROVIDER = 'resend';
 
       let errRes = null;
       try {
@@ -220,8 +242,8 @@ async function runTests() {
       );
       assert.strictEqual(okRes.status, 200);
       assert.strictEqual(capturedFetch.url, 'https://api.resend.com/emails');
-      const afterOk = await User.findOne({ email: localEmail }).select('+resetPasswordToken +resetPasswordExpires');
-      assert.ok(afterOk.resetPasswordToken && afterOk.resetPasswordExpires);
+      const afterOk = await User.findOne({ email: localEmail }).select('+resetOtpHash +resetOtpExpires');
+      assert.ok(afterOk.resetOtpHash && afterOk.resetOtpExpires);
     });
 
     await runCase('H7.6: Expired and invalid reset tokens are rejected with HTTP 400', async () => {

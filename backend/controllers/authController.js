@@ -475,8 +475,51 @@ const updateProfile = async (req, res) => {
   }
 };
 
+const OTP_EXPIRY_MS = 5 * 60 * 1000;          // 5 minutes
+const OTP_MAX_ATTEMPTS = 5;                   // Max wrong attempts before lock/wipe
+const OTP_RESEND_COOLDOWN_MS = 60 * 1000;     // 60 seconds resend cooldown
+const RESET_TOKEN_EXPIRY_MS = 10 * 60 * 1000; // 10 minutes after OTP verification
+
+// In-memory cooldown map keyed by normalized email to prevent account enumeration
+// on unknown or Google-only emails during resend-cooldown checks.
+const recentOtpCooldowns = new Map();
+const MAX_OTP_COOLDOWN_ENTRIES = 5000;
+
+const pruneOtpCooldowns = () => {
+  const now = Date.now();
+  for (const [key, expiresAt] of recentOtpCooldowns.entries()) {
+    if (expiresAt <= now) recentOtpCooldowns.delete(key);
+  }
+  while (recentOtpCooldowns.size >= MAX_OTP_COOLDOWN_ENTRIES) {
+    const oldestKey = recentOtpCooldowns.keys().next().value;
+    recentOtpCooldowns.delete(oldestKey);
+  }
+};
+
+const clearOtpCooldown = (email) => {
+  if (typeof email === 'string' && email.trim()) {
+    recentOtpCooldowns.delete(email.trim().toLowerCase());
+  }
+};
+
+const hashOtpValue = (normalizedEmail, salt, otp) => {
+  return crypto
+    .createHmac('sha256', getJwtSecret())
+    .update(`${normalizedEmail}:${salt}:${otp}`)
+    .digest('hex');
+};
+
+const verifyOtpConstantTime = (normalizedEmail, salt, candidateOtp, storedHashHex) => {
+  if (!salt || !storedHashHex) return false;
+  const candidateHex = hashOtpValue(normalizedEmail, salt, candidateOtp);
+  const bufA = Buffer.from(candidateHex, 'hex');
+  const bufB = Buffer.from(storedHashHex, 'hex');
+  if (bufA.length !== bufB.length) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
+};
+
 /**
- * Forgot Password - Generate Reset Token & Dispatch Email
+ * Forgot Password - Generate 6-Digit OTP & Dispatch Email
  * POST /api/auth/forgot-password
  */
 const forgotPassword = async (req, res) => {
@@ -499,7 +542,7 @@ const forgotPassword = async (req, res) => {
     }
 
     // Delivery Guard BEFORE database lookup so disabled/unconfigured service
-    // never creates tokens or reveals account/provider state
+    // never creates OTPs or reveals account/provider state
     const deliveryConfig = getEmailDeliveryConfiguration();
     if (!deliveryConfig.active) {
       return res.status(503).json({
@@ -508,54 +551,90 @@ const forgotPassword = async (req, res) => {
       });
     }
 
-    const user = await User.findOne({ email: normalizedEmail }).select('+password +resetPasswordToken +resetPasswordExpires');
-    // Google-only account check: cannot reset non-existent password
-    if (user && user.authProvider === 'google' && !user.password) {
-      return res.status(400).json({
+    pruneOtpCooldowns();
+    const now = Date.now();
+    const memoryCooldownUntil = recentOtpCooldowns.get(normalizedEmail) || 0;
+    if (memoryCooldownUntil > now) {
+      const retryAfterSeconds = Math.max(1, Math.ceil((memoryCooldownUntil - now) / 1000));
+      res.setHeader('Retry-After', retryAfterSeconds);
+      return res.status(429).json({
         success: false,
-        message: 'This account was created with Google Sign-In and does not use a password. Please sign in with Google.'
+        retryAfterSeconds,
+        message: `Please wait ${retryAfterSeconds} seconds before requesting another verification code.`
       });
+    }
+
+    const user = await User.findOne({ email: normalizedEmail }).select(
+      '+password +resetOtpHash +resetOtpSalt +resetOtpExpires +resetOtpAttempts +resetOtpLastSentAt +resetPasswordToken +resetPasswordExpires'
+    );
+
+    if (user?.resetOtpLastSentAt) {
+      const dbCooldownUntil = user.resetOtpLastSentAt.getTime() + OTP_RESEND_COOLDOWN_MS;
+      if (dbCooldownUntil > now) {
+        recentOtpCooldowns.set(normalizedEmail, dbCooldownUntil);
+        const retryAfterSeconds = Math.max(1, Math.ceil((dbCooldownUntil - now) / 1000));
+        res.setHeader('Retry-After', retryAfterSeconds);
+        return res.status(429).json({
+          success: false,
+          retryAfterSeconds,
+          message: `Please wait ${retryAfterSeconds} seconds before requesting another verification code.`
+        });
+      }
     }
 
     const genericSuccessResponse = {
       success: true,
-      message: 'If an account exists with this email, a password reset link has been sent.'
+      message: 'If an account exists with this email, a 6-digit verification code has been sent.'
     };
 
-    if (!user) {
-      // Always return generic response to prevent account enumeration
+    // Preserve uniform anti-enumeration response for unknown & Google-only accounts
+    if (!user || (user.authProvider === 'google' && !user.password)) {
+      recentOtpCooldowns.set(normalizedEmail, now + OTP_RESEND_COOLDOWN_MS);
       return res.status(200).json(genericSuccessResponse);
     }
 
-    // Generate cryptographically secure random token (32 bytes = 64 hex characters)
-    const rawToken = crypto.randomBytes(32).toString('hex');
+    // Generate cryptographically secure 6-digit OTP & per-OTP random salt
+    const otp = String(crypto.randomInt(0, 1000000)).padStart(6, '0');
+    const otpSalt = crypto.randomBytes(16).toString('hex');
+    const otpHash = hashOtpValue(normalizedEmail, otpSalt, otp);
 
-    // Store only SHA-256 hash in database
-    const hashedToken = crypto.createHash('sha256').update(rawToken).digest('hex');
-    user.resetPasswordToken = hashedToken;
-    user.resetPasswordExpires = Date.now() + 15 * 60 * 1000; // 15 minutes
+    user.resetOtpHash = otpHash;
+    user.resetOtpSalt = otpSalt;
+    user.resetOtpExpires = new Date(now + OTP_EXPIRY_MS);
+    user.resetOtpAttempts = 0;
+    user.resetOtpLastSentAt = new Date(now);
+    // Clear any prior unconsumed reset authorization token when a new OTP is issued
+    user.resetPasswordToken = undefined;
+    user.resetPasswordExpires = undefined;
     await user.save();
 
-    // Build reset link using configured frontend URL
-    const frontendUrl = (process.env.FRONTEND_URL || 'http://localhost:5173').replace(/\/$/, '');
-    const resetUrl = `${frontendUrl}/reset-password/${rawToken}`;
+    recentOtpCooldowns.set(normalizedEmail, now + OTP_RESEND_COOLDOWN_MS);
 
-    // Dispatch email
     const dispatchResult = await sendPasswordResetEmail({
       email: user.email,
       name: user.name,
-      resetUrl
+      otp
     });
 
-    // If email delivery fails, safely rollback token in DB immediately
+    // If email delivery fails, safely roll back OTP and cooldown state immediately
     if (!dispatchResult || dispatchResult.success === false) {
-      user.resetPasswordToken = undefined;
-      user.resetPasswordExpires = undefined;
-      await user.save();
+      recentOtpCooldowns.delete(normalizedEmail);
+      await User.updateOne(
+        { _id: user._id },
+        {
+          $unset: {
+            resetOtpHash: 1,
+            resetOtpSalt: 1,
+            resetOtpExpires: 1,
+            resetOtpLastSentAt: 1
+          },
+          $set: { resetOtpAttempts: 0 }
+        }
+      );
 
       return res.status(500).json({
         success: false,
-        message: 'Failed to send password reset email. Please try again later.'
+        message: 'Failed to send verification code email. Please try again later.'
       });
     }
 
@@ -571,18 +650,137 @@ const forgotPassword = async (req, res) => {
 };
 
 /**
- * Reset Password - Verify Token & Set New Password
- * POST /api/auth/reset-password/:token
+ * Verify 6-Digit Password Reset OTP & Issue Short-Lived Reset Authorization Token
+ * POST /api/auth/verify-reset-otp
+ */
+const verifyResetOtp = async (req, res) => {
+  try {
+    const { email, otp } = req.body || {};
+
+    if (!email || typeof email !== 'string' || !EMAIL_REGEX.test(email.trim().toLowerCase())) {
+      return res.status(400).json({
+        success: false,
+        message: 'Please provide a valid email address.'
+      });
+    }
+
+    const cleanOtp = typeof otp === 'string' ? otp.trim() : '';
+    if (!/^\d{6}$/.test(cleanOtp)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Please enter a valid 6-digit verification code.'
+      });
+    }
+
+    const normalizedEmail = email.trim().toLowerCase();
+    const now = new Date();
+
+    // Atomically increment attempts only if OTP exists, is unexpired, and < max attempts
+    const candidate = await User.findOneAndUpdate(
+      {
+        email: normalizedEmail,
+        resetOtpHash: { $exists: true, $ne: null },
+        resetOtpSalt: { $exists: true, $ne: null },
+        resetOtpExpires: { $gt: now },
+        resetOtpAttempts: { $lt: OTP_MAX_ATTEMPTS }
+      },
+      { $inc: { resetOtpAttempts: 1 } },
+      { new: true }
+    ).select('+password +resetOtpHash +resetOtpSalt +resetOtpExpires +resetOtpAttempts');
+
+    if (!candidate || (candidate.authProvider === 'google' && !candidate.password)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Invalid or expired verification code.'
+      });
+    }
+
+    const isMatch = verifyOtpConstantTime(
+      normalizedEmail,
+      candidate.resetOtpSalt,
+      cleanOtp,
+      candidate.resetOtpHash
+    );
+
+    if (!isMatch) {
+      // Lock/wipe OTP immediately once maximum attempts (5) are exhausted
+      if (candidate.resetOtpAttempts >= OTP_MAX_ATTEMPTS) {
+        await User.updateOne(
+          { _id: candidate._id, resetOtpHash: candidate.resetOtpHash },
+          {
+            $unset: { resetOtpHash: 1, resetOtpSalt: 1, resetOtpExpires: 1 },
+            $set: { resetOtpAttempts: 0 }
+          }
+        );
+      }
+      return res.status(400).json({
+        success: false,
+        message: 'Invalid or expired verification code.'
+      });
+    }
+
+    // Generate cryptographically secure, single-use reset authorization token (10-minute expiry)
+    const rawResetToken = crypto.randomBytes(32).toString('hex');
+    const hashedResetToken = crypto.createHash('sha256').update(rawResetToken).digest('hex');
+
+    // Atomically consume OTP (enforcing strict single-use even under concurrent requests)
+    const claimed = await User.findOneAndUpdate(
+      {
+        _id: candidate._id,
+        resetOtpHash: candidate.resetOtpHash,
+        resetOtpExpires: { $gt: now }
+      },
+      {
+        $set: {
+          resetPasswordToken: hashedResetToken,
+          resetPasswordExpires: new Date(Date.now() + RESET_TOKEN_EXPIRY_MS),
+          resetOtpAttempts: 0
+        },
+        $unset: {
+          resetOtpHash: 1,
+          resetOtpSalt: 1,
+          resetOtpExpires: 1
+        }
+      },
+      { new: true }
+    );
+
+    if (!claimed) {
+      return res.status(400).json({
+        success: false,
+        message: 'Invalid or expired verification code.'
+      });
+    }
+
+    return res.status(200).json({
+      success: true,
+      message: 'Verification code confirmed. You may now reset your password.',
+      resetToken: rawResetToken
+    });
+  } catch (error) {
+    console.error('Verify Reset OTP Error:', error);
+    return res.status(500).json({
+      success: false,
+      message: 'An error occurred while verifying your code.'
+    });
+  }
+};
+
+/**
+ * Reset Password - Verify Authorization Token & Set New Password
+ * POST /api/auth/reset-password (and POST /api/auth/reset-password/:token)
  */
 const resetPassword = async (req, res) => {
   try {
-    const { token } = req.params;
-    const { password } = req.body;
+    const bodyToken = typeof req.body?.resetToken === 'string' ? req.body.resetToken.trim() : '';
+    const paramToken = typeof req.params?.token === 'string' ? req.params.token.trim() : '';
+    const token = bodyToken || paramToken;
+    const { password } = req.body || {};
 
-    if (!token || typeof token !== 'string') {
+    if (!token) {
       return res.status(400).json({
         success: false,
-        message: 'Reset token is required.'
+        message: 'Reset authorization token is required.'
       });
     }
 
@@ -609,11 +807,11 @@ const resetPassword = async (req, res) => {
     // Hash received token with SHA-256 to compare against stored hash
     const hashedToken = crypto.createHash('sha256').update(token).digest('hex');
 
-    // Query unexpired matching token
+    // Query unexpired matching reset authorization token
     const user = await User.findOne({
       resetPasswordToken: hashedToken,
       resetPasswordExpires: { $gt: Date.now() }
-    }).select('+password +resetPasswordToken +resetPasswordExpires +passwordChangedAt');
+    }).select('_id');
 
     if (!user) {
       return res.status(400).json({
@@ -624,16 +822,38 @@ const resetPassword = async (req, res) => {
 
     // Hash new password using bcrypt
     const salt = await bcrypt.genSalt(10);
-    user.password = await bcrypt.hash(password, salt);
+    const hashedNewPassword = await bcrypt.hash(password, salt);
 
-    // Enforce single-use: clear token and expiration fields immediately
-    user.resetPasswordToken = undefined;
-    user.resetPasswordExpires = undefined;
+    // Atomically enforce single-use token, clear all OTP/reset state, and revoke prior JWTs
+    const updatedUser = await User.findOneAndUpdate(
+      {
+        _id: user._id,
+        resetPasswordToken: hashedToken,
+        resetPasswordExpires: { $gt: Date.now() }
+      },
+      {
+        $set: {
+          password: hashedNewPassword,
+          passwordChangedAt: new Date(),
+          resetOtpAttempts: 0
+        },
+        $unset: {
+          resetPasswordToken: 1,
+          resetPasswordExpires: 1,
+          resetOtpHash: 1,
+          resetOtpSalt: 1,
+          resetOtpExpires: 1
+        }
+      },
+      { new: true }
+    );
 
-    // Invalidate existing JWT sessions issued prior to this change
-    user.passwordChangedAt = new Date();
-
-    await user.save();
+    if (!updatedUser) {
+      return res.status(400).json({
+        success: false,
+        message: 'Invalid or expired password reset token.'
+      });
+    }
 
     return res.status(200).json({
       success: true,
@@ -656,7 +876,10 @@ module.exports = {
   getMe,
   updateProfile,
   forgotPassword,
+  verifyResetOtp,
   resetPassword,
+  clearOtpCooldown,
+  hashOtpValue,
   verifyGoogleIdToken,
   googleClient
 };
