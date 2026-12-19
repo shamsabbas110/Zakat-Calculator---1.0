@@ -18,11 +18,27 @@ const hasMockEmailSender = () => {
 };
 
 /**
+ * Escape HTML special characters so user-controlled text cannot be interpreted as HTML markup.
+ */
+const escapeHtml = (value) => {
+  if (typeof value !== 'string') return '';
+  return value.replace(/[&<>"']/g, (ch) => ({
+    '&': '&amp;',
+    '<': '&lt;',
+    '>': '&gt;',
+    '"': '&quot;',
+    "'": '&#39;'
+  }[ch]));
+};
+
+/**
  * Generate a responsive, professional HTML Password Reset Email
  */
 const generatePasswordResetEmailHtml = ({ name, resetUrl }) => {
   const cleanName = (name && typeof name === 'string') ? name.trim() : '';
-  const greeting = cleanName ? `Assalamu Alaikum, ${cleanName}!` : 'Assalamu Alaikum!';
+  const escapedName = cleanName ? escapeHtml(cleanName) : '';
+  const greeting = escapedName ? `Assalamu Alaikum, ${escapedName}!` : 'Assalamu Alaikum!';
+  const safeResetUrl = escapeHtml(typeof resetUrl === 'string' ? resetUrl.trim() : '');
 
   return `
 <!DOCTYPE html>
@@ -101,7 +117,7 @@ const generatePasswordResetEmailHtml = ({ name, resetUrl }) => {
               <table width="100%" border="0" cellpadding="0" cellspacing="0" style="margin-bottom: 26px;">
                 <tr>
                   <td align="center">
-                    <a href="${resetUrl}" target="_blank" class="cta-button" style="display: inline-block; background-color: #166534; color: #ffffff; font-weight: 600; font-size: 15px; text-decoration: none; padding: 13px 36px; border-radius: 8px; text-align: center;">
+                    <a href="${safeResetUrl}" target="_blank" class="cta-button" style="display: inline-block; background-color: #166534; color: #ffffff; font-weight: 600; font-size: 15px; text-decoration: none; padding: 13px 36px; border-radius: 8px; text-align: center;">
                       Reset Password
                     </a>
                   </td>
@@ -120,7 +136,7 @@ const generatePasswordResetEmailHtml = ({ name, resetUrl }) => {
                 If the button above does not work, copy and paste this link into your browser:
               </p>
               <p style="margin: 0 0 24px; font-size: 12px; word-break: break-all; color: #166534;">
-                <a href="${resetUrl}" target="_blank" style="color: #166534;">${resetUrl}</a>
+                <a href="${safeResetUrl}" target="_blank" style="color: #166534;">${safeResetUrl}</a>
               </p>
 
               <table border="0" cellpadding="0" cellspacing="0" style="border-top: 1px solid #e2e8f0; width: 100%; padding-top: 20px;">
@@ -160,6 +176,54 @@ const generatePasswordResetEmailHtml = ({ name, resetUrl }) => {
 };
 
 /**
+ * Inspect whether password reset email delivery is currently configured and enabled.
+ * Never returns secret values; reports only configuration status and missing variable names.
+ */
+const getEmailDeliveryConfiguration = () => {
+  if (hasMockEmailSender()) {
+    return { active: true, mode: 'mock' };
+  }
+
+  const provider = (process.env.EMAIL_PROVIDER || 'disabled').toLowerCase().trim();
+  const nodeEnv = process.env.NODE_ENV || 'development';
+  if (nodeEnv === 'development' && process.env.ENABLE_DEV_RESET_PREVIEW === 'true') {
+    return { active: true, mode: 'dev_preview' };
+  }
+
+  if (!provider || provider === 'disabled') {
+    return {
+      active: false,
+      reason: 'email_provider_disabled',
+      missingEnvVars: ['EMAIL_PROVIDER']
+    };
+  }
+
+  if (provider === 'resend') {
+    const apiKey = (process.env.RESEND_API_KEY || process.env.EMAIL_API_KEY || '').trim();
+    const emailFrom = (process.env.EMAIL_FROM || '').trim();
+    const missingEnvVars = [];
+    if (!apiKey) missingEnvVars.push('RESEND_API_KEY');
+    if (!emailFrom) missingEnvVars.push('EMAIL_FROM');
+
+    if (missingEnvVars.length > 0) {
+      return {
+        active: false,
+        reason: 'missing_email_configuration',
+        missingEnvVars
+      };
+    }
+
+    return { active: true, mode: 'resend' };
+  }
+
+  return {
+    active: false,
+    reason: 'unsupported_email_provider',
+    missingEnvVars: []
+  };
+};
+
+/**
  * Dispatch Password Reset Email
  *
  * @param {Object} options
@@ -181,11 +245,10 @@ const sendPasswordResetEmail = async ({ email, name, resetUrl }) => {
       return await mockEmailSender({ email, name, resetUrl, html });
     }
 
-    const provider = (process.env.EMAIL_PROVIDER || 'disabled').toLowerCase().trim();
-    const nodeEnv = process.env.NODE_ENV || 'development';
+    const config = getEmailDeliveryConfiguration();
 
     // 2. Development-only preview (strictly guarded: ONLY in development, NEVER in production)
-    if (nodeEnv === 'development' && process.env.ENABLE_DEV_RESET_PREVIEW === 'true') {
+    if (config.mode === 'dev_preview') {
       console.log(`[DevResetPreview] Password reset link for ${maskEmail(email)}: ${resetUrl}`);
       return {
         success: true,
@@ -193,30 +256,68 @@ const sendPasswordResetEmail = async ({ email, name, resetUrl }) => {
       };
     }
 
-    // 3. Provider-specific dispatching (Disabled by default pending domain verification)
-    if (provider === 'disabled') {
+    // 3. Reject disabled, unconfigured, or unsupported email providers (never silently claim success)
+    if (!config.active) {
+      if (config.missingEnvVars && config.missingEnvVars.length > 0) {
+        console.warn(`[PasswordResetEmailService] Delivery unavailable (${config.reason}); unconfigured: ${config.missingEnvVars.join(', ')}`);
+      }
       return {
         success: false,
-        reason: 'email_provider_disabled'
+        reason: config.reason
       };
     }
 
-    // In the future, when a real email provider is configured:
-    // (e.g. if provider === 'resend', initialize and dispatch)
+    // 4. Resend HTTP API dispatch when explicitly enabled and configured
+    if (config.mode === 'resend') {
+      const apiKey = (process.env.RESEND_API_KEY || process.env.EMAIL_API_KEY || '').trim();
+      const from = (process.env.EMAIL_FROM || '').trim();
+
+      const response = await fetch('https://api.resend.com/emails', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${apiKey}`,
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify({
+          from,
+          to: [email],
+          subject: 'Reset Your Password - Zakat Calculator',
+          html
+        })
+      });
+
+      if (!response.ok) {
+        console.error(`[PasswordResetEmailService] Provider rejected delivery with status ${response.status}`);
+        return {
+          success: false,
+          reason: 'provider_delivery_failed'
+        };
+      }
+
+      const data = await response.json().catch(() => ({}));
+      return {
+        success: true,
+        status: 'dispatched',
+        id: data.id
+      };
+    }
+
     return {
-      success: true,
-      status: 'dispatched'
+      success: false,
+      reason: 'unsupported_email_provider'
     };
 
   } catch (error) {
     console.error('[PasswordResetEmailService] Dispatch error:', error.message);
-    return { success: false, reason: error.message };
+    return { success: false, reason: 'provider_delivery_failed' };
   }
 };
 
 module.exports = {
   sendPasswordResetEmail,
   generatePasswordResetEmailHtml,
+  escapeHtml,
+  getEmailDeliveryConfiguration,
   setMockEmailSender,
   hasMockEmailSender
 };

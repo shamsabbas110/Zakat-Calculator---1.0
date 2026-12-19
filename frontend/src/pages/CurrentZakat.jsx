@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { 
   Calculator, 
   CheckCircle2, 
@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import API from '../services/api';
+import { formatDateOnlyDisplay, formatINR } from '../utils/historyTotals';
 import '../styles/CurrentZakat.css';
 
 export default function CurrentZakat() {
@@ -29,8 +30,13 @@ export default function CurrentZakat() {
   });
   const [result, setResult] = useState(null);
   const [loading, setLoading] = useState(false);
+  const submittingRef = useRef(false);
   const [initialLoading, setInitialLoading] = useState(true);
   const [error, setError] = useState('');
+  const [calcError, setCalcError] = useState('');
+  const [saveStatus, setSaveStatus] = useState('idle');
+  const [saveError, setSaveError] = useState('');
+  const [pendingSavePayload, setPendingSavePayload] = useState(null);
 
   // --- INITIAL LOAD: Fetch Today's Rates & Nisab ---
   useEffect(() => {
@@ -56,53 +62,103 @@ export default function CurrentZakat() {
     setFormData(prev => ({ ...prev, [name]: value }));
   };
 
+  const saveCurrentRecord = async (payload) => {
+    setSaveStatus('saving');
+    setSaveError('');
+    setPendingSavePayload(payload);
+    try {
+      await API.post('/save', payload);
+      setSaveStatus('saved');
+      setPendingSavePayload(null);
+    } catch (saveErr) {
+      console.error("Auto-save failed:", saveErr);
+      setSaveStatus('error');
+      setSaveError("Couldn't save to history. Please try again.");
+    }
+  };
+
   const calculateZakat = async (e) => {
     e.preventDefault();
+    if (submittingRef.current || loading) return;
+
+    const rawCash = String(formData.netCash ?? '').trim();
+    const rawGold = String(formData.goldGm ?? '').trim();
+    const rawSilver = String(formData.silverGm ?? '').trim();
+
+    const parsedCash = rawCash === '' ? 0 : Number(rawCash);
+    const parsedGold = rawGold === '' ? 0 : Number(rawGold);
+    const parsedSilver = rawSilver === '' ? 0 : Number(rawSilver);
+
+    if (
+      !Number.isFinite(parsedCash) || parsedCash < 0 ||
+      !Number.isFinite(parsedGold) || parsedGold < 0 ||
+      !Number.isFinite(parsedSilver) || parsedSilver < 0
+    ) {
+      setCalcError('Cash, gold, and silver quantities must be non-negative numbers (0 or greater).');
+      return;
+    }
+
+    submittingRef.current = true;
     setLoading(true);
-    setError('');
+    setCalcError('');
+    setSaveStatus('idle');
+    setSaveError('');
+    setPendingSavePayload(null);
     
     try {
       const response = await API.post('/current', {
         isOneYearComplete: hasHawl,
-        netCash: parseFloat(formData.netCash) || 0,
-        goldGm: parseFloat(formData.goldGm) || 0,
-        silverGm: parseFloat(formData.silverGm) || 0
+        netCash: parsedCash,
+        goldGm: parsedGold,
+        silverGm: parsedSilver
       });
 
       if (response.data.success) {
         setResult(response.data);
         
         // --- AUTO-SAVE TO USER HISTORY (Requires JWT token handled by API interceptor) ---
-        try {
-          await API.post('/save', {
-            type: 'Current Zakat',
-            totalWealth: response.data.totalWealth,
-            zakatAmount: response.data.zakatAmount,
-            dateCalculated: new Date().toISOString(),
-            hijriDate: response.data.hijriDate,
-            nextDueDateGregorian: response.data.nextDueDateGregorian,
-            nextDueDateHijri: response.data.nextDueDateHijri
-          });
-        } catch (saveErr) {
-          console.error("Auto-save failed:", saveErr);
-        }
+        const idempotencyKey = typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+          ? crypto.randomUUID()
+          : `curr_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+        const recordStatus = response.data.hawlStatus === 'complete'
+          ? 'Zakat Due'
+          : response.data.hawlStatus === 'broken'
+            ? 'Hawl Broken'
+            : response.data.hawlStatus === 'incomplete'
+              ? (response.data.meetsNisab ? 'Meets Nisab (Hawl Incomplete)' : 'Below Nisab (Hawl Incomplete)')
+              : 'Below Nisab';
+
+        await saveCurrentRecord({
+          type: 'Current Zakat',
+          totalWealth: response.data.totalWealth,
+          zakatAmount: response.data.zakatAmount,
+          status: recordStatus,
+          gregorianDate: response.data.date,
+          dateCalculated: new Date().toISOString(),
+          hijriDate: response.data.hijriDate,
+          nextDueDateGregorian: response.data.nextDueDateGregorian,
+          nextDueDateHijri: response.data.nextDueDateHijri,
+          idempotencyKey,
+          sourceInputs: {
+            netCash: parsedCash,
+            goldGm: parsedGold,
+            silverGm: parsedSilver,
+            isOneYearComplete: hasHawl
+          }
+        });
       } else {
-        setError(response.data.message || 'Calculation failed');
+        setCalcError(response.data.message || 'Calculation failed');
       }
-    } catch {
-      setError('Server error. Please try again.');
+    } catch (err) {
+      setCalcError(err.response?.data?.message || 'Server error. Please try again.');
     } finally {
+      submittingRef.current = false;
       setLoading(false);
     }
   };
 
   const formatEnglishDate = (isoStr) => {
-    if (!isoStr) return '';
-    const date = new Date(isoStr);
-    const day = String(date.getDate()).padStart(2, '0');
-    const month = String(date.getMonth() + 1).padStart(2, '0');
-    const year = date.getFullYear();
-    return `${day}-${month}-${year}`;
+    return formatDateOnlyDisplay(isoStr);
   };
 
   if (initialLoading) {
@@ -154,7 +210,7 @@ export default function CurrentZakat() {
           <div style={{ textAlign: 'left', minWidth: 0 }}>
             <p style={{ fontSize: '0.72rem', fontWeight: 600, textTransform: 'uppercase', color: 'var(--text-muted)' }}>Gold Rate (1g)</p>
             <h3 style={{ margin: 0, color: 'var(--text-main)', fontSize: '1.25rem' }}>
-              {marketData?.goldRate ? `₹${marketData.goldRate.toLocaleString()}` : '--'}
+              {marketData?.goldRate ? formatINR(marketData.goldRate, { decimals: 2 }) : '--'}
             </h3>
           </div>
         </div>
@@ -166,7 +222,7 @@ export default function CurrentZakat() {
           <div style={{ textAlign: 'left', minWidth: 0 }}>
             <p style={{ fontSize: '0.72rem', fontWeight: 600, textTransform: 'uppercase', color: 'var(--text-muted)' }}>Silver Rate (1g)</p>
             <h3 style={{ margin: 0, color: 'var(--text-main)', fontSize: '1.25rem' }}>
-              {marketData?.silverRate ? `₹${marketData.silverRate.toLocaleString(undefined, { maximumFractionDigits: 2 })}` : '--'}
+              {marketData?.silverRate ? formatINR(marketData.silverRate, { decimals: 2 }) : '--'}
             </h3>
           </div>
         </div>
@@ -181,7 +237,7 @@ export default function CurrentZakat() {
           <div style={{ textAlign: 'left', minWidth: 0 }}>
             <p style={{ fontSize: '0.72rem', fontWeight: 600, textTransform: 'uppercase', color: 'var(--text-muted)' }}>Today's Nisab</p>
             <h3 style={{ margin: 0, color: '#10b981', fontSize: '1.25rem' }}>
-              {marketData?.nisab ? `₹${marketData.nisab.toLocaleString(undefined, { maximumFractionDigits: 0 })}` : '--'}
+              {marketData?.nisab ? formatINR(marketData.nisab, { decimals: 2 }) : '--'}
             </h3>
           </div>
         </div>
@@ -198,14 +254,29 @@ export default function CurrentZakat() {
             Enter your current liquid assets below. We'll handle the conversion based on live market rates.
           </p>
 
-          <form onSubmit={calculateZakat}>
+          <form
+            onSubmit={calculateZakat}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && e.target?.id === 'hasHawl') {
+                e.preventDefault();
+              }
+            }}
+          >
+            {calcError && (
+              <div style={{ background: 'rgba(239, 68, 68, 0.1)', color: '#ef4444', padding: '0.75rem', borderRadius: '8px', marginBottom: '1rem', fontSize: '0.85rem', display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+                <AlertCircle size={16} /> <span>{calcError}</span>
+              </div>
+            )}
             <div className="input-group">
-              <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+              <label htmlFor="netCash" style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
                 <BadgeDollarSign size={16} /> Total Net Cash
               </label>
               <input
+                id="netCash"
                 type="number"
                 name="netCash"
+                min="0"
+                step="any"
                 className="input-field"
                 placeholder="₹ 0.00"
                 value={formData.netCash}
@@ -219,10 +290,13 @@ export default function CurrentZakat() {
 
             <div className="calc-metals-grid">
               <div className="input-group">
-                <label>Gold Owned (grams)</label>
+                <label htmlFor="goldGm">Gold Owned (grams)</label>
                 <input
+                  id="goldGm"
                   type="number"
                   name="goldGm"
+                  min="0"
+                  step="any"
                   className="input-field"
                   placeholder="0.00g"
                   value={formData.goldGm}
@@ -230,10 +304,13 @@ export default function CurrentZakat() {
                 />
               </div>
               <div className="input-group">
-                <label>Silver Owned (grams)</label>
+                <label htmlFor="silverGm">Silver Owned (grams)</label>
                 <input
+                  id="silverGm"
                   type="number"
                   name="silverGm"
+                  min="0"
+                  step="any"
                   className="input-field"
                   placeholder="0.00g"
                   value={formData.silverGm}
@@ -242,17 +319,32 @@ export default function CurrentZakat() {
               </div>
             </div>
 
-            <div 
-              className="toggle-group mt-4" 
-              style={{ background: 'rgba(255,255,255,0.02)', cursor: 'pointer' }} 
-              onClick={() => setHasHawl(!hasHawl)}
+            <label
+              htmlFor="hasHawl"
+              className="toggle-group toggle-group--interactive mt-4"
+              style={{ background: 'rgba(255,255,255,0.02)', cursor: 'pointer' }}
             >
-              <div className={`checkbox-custom ${hasHawl ? 'checked' : ''}`} />
-              <div>
-                <p style={{ margin: 0, color: 'var(--text-main)', fontWeight: 600, fontSize: '0.9rem' }}>Hawl Requirement Met?</p>
-                <p style={{ margin: 0, fontSize: '0.75rem', color: '#9ca3af' }}>I have held this wealth for 1 full lunar year.</p>
-              </div>
-            </div>
+              <input
+                id="hasHawl"
+                type="checkbox"
+                form="hawl-toggle-detached"
+                className="sr-only"
+                checked={hasHawl}
+                onChange={(e) => setHasHawl(e.target.checked)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    setHasHawl((prev) => !prev);
+                  }
+                }}
+              />
+              <span className={`checkbox-custom ${hasHawl ? 'checked' : ''}`} aria-hidden="true" />
+              <span>
+                <span style={{ display: 'block', margin: 0, color: 'var(--text-main)', fontWeight: 600, fontSize: '0.9rem' }}>Hawl Requirement Met?</span>
+                <span style={{ display: 'block', margin: 0, fontSize: '0.75rem', color: '#9ca3af' }}>I have held this wealth for 1 full lunar year.</span>
+              </span>
+            </label>
 
             {!hasHawl && (
               <div className="warning-banner mt-4">
@@ -295,25 +387,53 @@ export default function CurrentZakat() {
               </div>
 
               <h3 style={{ marginBottom: '0.5rem', fontSize: '1.2rem' }}>
-                {result.isEligible ? 'Zakat is Obligatory' : 'No Zakat Due'}
+                {result.isEligible
+                  ? 'Zakat is Obligatory'
+                  : result.hawlStatus === 'broken'
+                    ? 'No Zakat Due — Hawl Cycle Broken'
+                    : result.hawlStatus === 'incomplete' && result.meetsNisab
+                      ? 'Wealth Meets Nisab — Hawl Incomplete'
+                      : 'Wealth Below Nisab — No Zakat Due'}
               </h3>
               
               <div className="calc-result-amount" style={{ 
                 color: result.isEligible ? '#10b981' : 'var(--text-muted)'
               }}>
-                ₹{result.zakatAmount.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                {formatINR(result.zakatAmount, { decimals: 2 })}
               </div>
 
               <div style={{ background: 'rgba(15, 23, 42, 0.5)', borderRadius: '14px', padding: '1.1rem', textAlign: 'left' }}>
                 <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '0.65rem' }}>
                   <span style={{ color: 'var(--text-muted)', fontSize: '0.85rem' }}>Total Wealth</span>
-                  <span style={{ fontWeight: 600 }}>₹{result.totalWealth.toLocaleString()}</span>
+                  <span style={{ fontWeight: 600 }}>{formatINR(result.totalWealth, { decimals: 2 })}</span>
                 </div>
                 <div style={{ display: 'flex', justifyContent: 'space-between' }}>
                   <span style={{ color: 'var(--text-muted)', fontSize: '0.85rem' }}>Nisab Threshold</span>
-                  <span style={{ fontWeight: 600 }}>₹{result.nisab.toLocaleString()}</span>
+                  <span style={{ fontWeight: 600 }}>{formatINR(result.nisab, { decimals: 2 })}</span>
                 </div>
               </div>
+
+              {saveStatus === 'error' && (
+                <div role="alert" style={{ marginTop: '1rem', padding: '0.75rem 0.9rem', borderRadius: '10px', background: 'rgba(239, 68, 68, 0.12)', border: '1px solid rgba(239, 68, 68, 0.35)', color: '#fca5a5', fontSize: '0.82rem', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.75rem', flexWrap: 'wrap', textAlign: 'left' }}>
+                  <span>{saveError || "Couldn't save to history. Please try again."}</span>
+                  {pendingSavePayload && (
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-sm"
+                      onClick={() => saveCurrentRecord(pendingSavePayload)}
+                      style={{ minHeight: '32px', padding: '0.35rem 0.75rem', fontSize: '0.78rem' }}
+                    >
+                      Retry Save
+                    </button>
+                  )}
+                </div>
+              )}
+              {saveStatus === 'saving' && (
+                <p style={{ marginTop: '0.85rem', marginBottom: 0, fontSize: '0.78rem', color: 'var(--text-muted)' }}>Saving to history...</p>
+              )}
+              {saveStatus === 'saved' && (
+                <p style={{ marginTop: '0.85rem', marginBottom: 0, fontSize: '0.78rem', color: '#10b981' }}>Saved to history</p>
+              )}
             </div>
           ) : (
             <div className="glass-card" style={{ 
@@ -342,7 +462,7 @@ export default function CurrentZakat() {
             </h4>
             <p style={{ fontSize: '0.8125rem', margin: 0, color: '#9ca3af', lineHeight: 1.6 }}>
               The Nisab is calculated as <strong>612.36g of Silver</strong>. 
-              Today's silver rate is {marketData?.silverRate ? `₹${marketData.silverRate}/g` : '--'}, making the threshold {marketData?.nisab ? `₹${marketData.nisab.toLocaleString()}` : '--'}.
+              Today's silver rate is {marketData?.silverRate ? `${formatINR(marketData.silverRate, { decimals: 2 })}/g` : '--'}, making the threshold {marketData?.nisab ? formatINR(marketData.nisab, { decimals: 2 }) : '--'}.
             </p>
           </div>
         </div>

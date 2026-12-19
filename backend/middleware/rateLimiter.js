@@ -2,11 +2,15 @@
  * rateLimiter.js
  * In-memory sliding window rate limiter for security-sensitive authentication endpoints.
  * Zero external dependencies.
+ * Note: State is process-local (effective for single-instance Render deployments; resets on restart).
  */
 
 const createRateLimiter = ({
+  scope = 'auth',
   windowMs = 15 * 60 * 1000, // 15 minutes default
   max = 5,                    // 5 attempts per window default
+  skipSuccessfulRequests = false,
+  maxEntries = 10000,
   message = 'Too many requests. Please try again later.'
 }) => {
   const requests = new Map();
@@ -31,33 +35,25 @@ const createRateLimiter = ({
       return next();
     }
 
-    // Identify client by IP (or forwarded IP if behind proxy)
-    const clientIp = req.headers['x-forwarded-for']
-      ? req.headers['x-forwarded-for'].split(',')[0].trim()
-      : (req.socket?.remoteAddress || req.ip || 'unknown');
+    // Use Express req.ip (respecting app.set('trust proxy', 1)) to prevent leftmost X-Forwarded-For spoofing
+    const rawIp = req.ip || req.socket?.remoteAddress || 'unknown';
+    const clientIp = String(rawIp).trim() || 'unknown';
 
-    const key = `${req.baseUrl || ''}${req.path}_${clientIp}`;
+    const key = `${scope}_${clientIp}`;
     const now = Date.now();
 
-    if (!requests.has(key)) {
-      requests.set(key, { count: 1, startTime: now });
-      return next();
+    let record = requests.get(key);
+    if (!record || now - record.startTime > windowMs) {
+      if (!record && requests.size >= maxEntries) {
+        const oldestKey = requests.keys().next().value;
+        requests.delete(oldestKey);
+      }
+      record = { count: 0, startTime: now };
+      requests.set(key, record);
     }
 
-    const record = requests.get(key);
-
-    // If window expired, reset
-    if (now - record.startTime > windowMs) {
-      record.count = 1;
-      record.startTime = now;
-      return next();
-    }
-
-    // Increment request count
-    record.count++;
-
-    if (record.count > max) {
-      const retryAfterSeconds = Math.ceil((record.startTime + windowMs - now) / 1000);
+    if (record.count >= max) {
+      const retryAfterSeconds = Math.max(1, Math.ceil((record.startTime + windowMs - now) / 1000));
       res.setHeader('Retry-After', retryAfterSeconds);
       return res.status(429).json({
         success: false,
@@ -65,12 +61,53 @@ const createRateLimiter = ({
       });
     }
 
+    // Increment synchronously so concurrent bursts cannot bypass the limit
+    record.count++;
+
+    if (skipSuccessfulRequests) {
+      let adjusted = false;
+      res.on('finish', () => {
+        if (!adjusted && res.statusCode < 400) {
+          adjusted = true;
+          record.count = Math.max(0, record.count - 1);
+        }
+      });
+    }
+
     next();
   };
 };
 
+// Register limiter: throttles automated account-enumeration probes against signup
+const registerLimiter = createRateLimiter({
+  scope: 'register',
+  windowMs: 15 * 60 * 1000,
+  max: 25,
+  skipSuccessfulRequests: true,
+  message: 'Too many registration attempts. Please try again after 15 minutes.'
+});
+
+// Login limiter: blocks repeated failed login attempts without locking out legitimate successful logins
+const loginLimiter = createRateLimiter({
+  scope: 'login',
+  windowMs: 15 * 60 * 1000,
+  max: 10,
+  skipSuccessfulRequests: true,
+  message: 'Too many failed login attempts. Please try again after 15 minutes.'
+});
+
+// Google auth limiter: protects OAuth verification endpoint from token-stuffing/flooding
+const googleAuthLimiter = createRateLimiter({
+  scope: 'google_auth',
+  windowMs: 15 * 60 * 1000,
+  max: 20,
+  skipSuccessfulRequests: true,
+  message: 'Too many Google authentication attempts. Please try again after 15 minutes.'
+});
+
 // Specialized limiter for forgot password requests (5 per 15 minutes)
 const forgotPasswordLimiter = createRateLimiter({
+  scope: 'forgot_password',
   windowMs: 15 * 60 * 1000,
   max: 5,
   message: 'Too many password reset requests from this IP. Please try again after 15 minutes.'
@@ -78,6 +115,7 @@ const forgotPasswordLimiter = createRateLimiter({
 
 // Specialized limiter for reset password verification (10 per 15 minutes)
 const resetPasswordLimiter = createRateLimiter({
+  scope: 'reset_password',
   windowMs: 15 * 60 * 1000,
   max: 10,
   message: 'Too many reset attempts from this IP. Please try again after 15 minutes.'
@@ -85,6 +123,9 @@ const resetPasswordLimiter = createRateLimiter({
 
 module.exports = {
   createRateLimiter,
+  registerLimiter,
+  loginLimiter,
+  googleAuthLimiter,
   forgotPasswordLimiter,
   resetPasswordLimiter
 };

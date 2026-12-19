@@ -2,6 +2,7 @@ import { useState, useEffect } from 'react';
 import { useAuth } from '../context/AuthContext';
 import { useNavigate } from 'react-router-dom';
 import { getZakatHistory, deleteZakatRecord } from '../services/api';
+import { computeHistoryTotals, formatDateOnlyDisplay, formatINR } from '../utils/historyTotals';
 import { 
   Mail, 
   LogOut, 
@@ -11,7 +12,8 @@ import {
   Trash2, 
   Coins, 
   TrendingUp, 
-  ArrowLeft 
+  ArrowLeft,
+  AlertCircle
 } from 'lucide-react';
 import '../styles/Profile.css';
 
@@ -21,15 +23,18 @@ export default function Profile() {
 
   const [history, setHistory] = useState([]);
   const [loadingHistory, setLoadingHistory] = useState(true);
+  const [historyError, setHistoryError] = useState('');
   const [deleteId, setDeleteId] = useState(null);
 
   const fetchHistory = async () => {
     setLoadingHistory(true);
+    setHistoryError('');
     try {
       const records = await getZakatHistory();
       setHistory(Array.isArray(records) ? records : []);
     } catch (err) {
-      console.error('Failed to load profile history:', err);
+      setHistory([]);
+      setHistoryError(err.response?.data?.message || 'Failed to fetch calculation history from server.');
     } finally {
       setLoadingHistory(false);
     }
@@ -40,13 +45,15 @@ export default function Profile() {
   }, []);
 
   const handleDelete = async (id) => {
+    if (deleteId) return;
     if (!window.confirm('Are you sure you want to delete this calculation record?')) return;
     setDeleteId(id);
+    setHistoryError('');
     try {
       await deleteZakatRecord(id);
       setHistory(prev => prev.filter(r => (r._id || r.id) !== id));
-    } catch {
-      alert('Failed to delete calculation record.');
+    } catch (err) {
+      setHistoryError(err.response?.data?.message || 'Failed to delete calculation record.');
     } finally {
       setDeleteId(null);
     }
@@ -63,9 +70,8 @@ export default function Profile() {
     return `${String(d.getDate()).padStart(2, '0')}-${String(d.getMonth() + 1).padStart(2, '0')}-${d.getFullYear()}`;
   };
 
-  // Stats derived from user's history
-  const totalCalculatedZakat = history.reduce((sum, r) => sum + (r.zakatAmount || 0), 0);
-  const totalAssessedWealth = history.reduce((sum, r) => sum + (r.totalWealth || 0), 0);
+  // Stats derived from user's history without double-counting repeated or multi-year missed wealth
+  const { totalZakat: totalCalculatedZakat, totalWealth: totalAssessedWealth } = computeHistoryTotals(history);
 
   return (
     <div className="profile-container fade-up">
@@ -124,7 +130,7 @@ export default function Profile() {
             <Coins size={20} style={{ color: '#f59e0b' }} />
           </div>
           <p className="stat-card__label">Total Zakat Calculated</p>
-          <h2 className="stat-card__value">₹{totalCalculatedZakat.toFixed(2)}</h2>
+          <h2 className="stat-card__value">{formatINR(totalCalculatedZakat)}</h2>
           <p className="stat-card__note">Across all your assessments</p>
         </div>
 
@@ -133,7 +139,7 @@ export default function Profile() {
             <TrendingUp size={20} style={{ color: '#10b981' }} />
           </div>
           <p className="stat-card__label">Total Wealth Evaluated</p>
-          <h2 className="stat-card__value">₹{totalAssessedWealth.toFixed(2)}</h2>
+          <h2 className="stat-card__value">{formatINR(totalAssessedWealth)}</h2>
           <p className="stat-card__note">Private to your account</p>
         </div>
 
@@ -155,6 +161,13 @@ export default function Profile() {
             Refresh
           </button>
         </div>
+
+        {historyError && (
+          <div style={{ background: 'rgba(239, 68, 68, 0.1)', color: '#fca5a5', padding: '0.75rem 1rem', borderRadius: '8px', marginBottom: '1rem', fontSize: '0.85rem', display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+            <AlertCircle size={16} color="#ef4444" />
+            <span>{historyError}</span>
+          </div>
+        )}
 
         {loadingHistory ? (
           <div style={{ textAlign: 'center', padding: '3rem', color: '#9ca3af' }}>
@@ -197,13 +210,13 @@ export default function Profile() {
                         {formatDate(record.createdAt)}
                       </td>
                       <td style={{ color: '#e5e7eb' }}>
-                        ₹{(record.totalWealth || 0).toLocaleString()}
+                        {formatINR(record.totalWealth || 0)}
                       </td>
                       <td style={{ color: '#f59e0b', fontWeight: 700 }}>
-                        ₹{(record.zakatAmount || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                        {formatINR(record.zakatAmount || 0)}
                       </td>
                       <td style={{ color: '#a78bfa', fontSize: '0.85rem' }}>
-                        {record.nextDueDateGregorian || '--'}
+                        {record.nextDueDateGregorian ? formatDateOnlyDisplay(record.nextDueDateGregorian) : '--'}
                       </td>
                       <td>
                         <button

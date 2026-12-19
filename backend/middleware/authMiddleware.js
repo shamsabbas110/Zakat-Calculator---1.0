@@ -1,7 +1,17 @@
 const jwt = require('jsonwebtoken');
 const User = require('../models/User');
+const { getJwtSecret } = require('../config/jwt');
 
-const JWT_SECRET = process.env.JWT_SECRET || 'zakat_calc_default_secure_secret_2026';
+/**
+ * Returns true if the token was issued prior to the user's most recent password reset/change.
+ */
+const isTokenRevokedByPasswordChange = (user, decoded) => {
+  if (!user?.passwordChangedAt || !decoded?.iat) {
+    return false;
+  }
+  const changedTimestamp = parseInt(user.passwordChangedAt.getTime() / 1000, 10);
+  return decoded.iat < changedTimestamp;
+};
 
 /**
  * Authentication Middleware
@@ -28,8 +38,11 @@ const requireAuth = async (req, res, next) => {
 
     let decoded;
     try {
-      decoded = jwt.verify(token, JWT_SECRET);
+      decoded = jwt.verify(token, getJwtSecret());
     } catch (err) {
+      if (err.message && err.message.startsWith('Configuration Error:')) {
+        throw err;
+      }
       if (err.name === 'TokenExpiredError') {
         return res.status(401).json({
           success: false,
@@ -51,14 +64,11 @@ const requireAuth = async (req, res, next) => {
     }
 
     // Revoke token if password was changed after this token was issued
-    if (user.passwordChangedAt && decoded.iat) {
-      const changedTimestamp = parseInt(user.passwordChangedAt.getTime() / 1000, 10);
-      if (decoded.iat < changedTimestamp) {
-        return res.status(401).json({
-          success: false,
-          message: 'Password was changed recently. Please log in again.'
-        });
-      }
+    if (isTokenRevokedByPasswordChange(user, decoded)) {
+      return res.status(401).json({
+        success: false,
+        message: 'Password was changed recently. Please log in again.'
+      });
     }
 
     // Attach authenticated user information
@@ -77,8 +87,9 @@ const requireAuth = async (req, res, next) => {
 
 /**
  * Optional Auth Middleware
- * If token is present, sets req.user and req.userId.
- * If token is absent, proceeds without failing.
+ * If a valid, unrevoked token is present, sets req.user and req.userId.
+ * If token is absent, invalid, expired, or revoked after password change,
+ * proceeds without attaching any user identity.
  */
 const optionalAuth = async (req, res, next) => {
   try {
@@ -86,9 +97,9 @@ const optionalAuth = async (req, res, next) => {
     if (authHeader && authHeader.startsWith('Bearer ')) {
       const token = authHeader.split(' ')[1];
       if (token) {
-        const decoded = jwt.verify(token, JWT_SECRET);
-        const user = await User.findById(decoded.id).select('-password');
-        if (user) {
+        const decoded = jwt.verify(token, getJwtSecret());
+        const user = await User.findById(decoded.id).select('-password +passwordChangedAt');
+        if (user && !isTokenRevokedByPasswordChange(user, decoded)) {
           req.user = user;
           req.userId = user._id;
         }
@@ -96,7 +107,7 @@ const optionalAuth = async (req, res, next) => {
     }
     next();
   } catch (err) {
-    // In optional auth, continue even if token is invalid or expired
+    // In optional auth, continue anonymously if token is invalid or expired
     next();
   }
 };

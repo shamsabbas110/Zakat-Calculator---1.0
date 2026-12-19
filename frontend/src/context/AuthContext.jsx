@@ -28,6 +28,7 @@ export const AuthProvider = ({ children }) => {
     setUser(null);
     localStorage.removeItem('zakat_token');
     localStorage.removeItem('zakat_user');
+    localStorage.removeItem('zakatHistory');
     setAuthError(null);
   }, []);
 
@@ -115,7 +116,9 @@ export const AuthProvider = ({ children }) => {
       }
       throw new Error(res.message || 'Registration failed.');
     } catch (err) {
-      const msg = err.response?.data?.message || err.message || 'Registration failed.';
+      const msg = err.response?.status === 409
+        ? 'Unable to complete registration with these details. If you already have an account, please log in or reset your password.'
+        : (err.response?.data?.message || err.message || 'Registration failed.');
       setAuthError(msg);
       return { success: false, error: msg };
     } finally {
@@ -128,7 +131,7 @@ export const AuthProvider = ({ children }) => {
    * @param {string} credential - Google ID Token
    * @param {string} mode - 'login' | 'signup'
    */
-  const googleLogin = async (credential, mode = 'login') => {
+  const googleLogin = useCallback(async (credential, mode = 'login') => {
     setLoading(true);
     setAuthError(null);
     try {
@@ -145,7 +148,7 @@ export const AuthProvider = ({ children }) => {
     } finally {
       setLoading(false);
     }
-  };
+  }, []);
 
   /**
    * Update Profile in context

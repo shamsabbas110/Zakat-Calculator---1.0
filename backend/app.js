@@ -1,27 +1,77 @@
 const express = require('express');
 const cors = require('cors');
+const helmet = require('helmet');
 const zakatRoutes = require('./routes/zakatRoutes');
 const authRoutes = require('./routes/authRoutes');
 
 const app = express();
 
-// Allowed origins for CORS (supports local development & production deployments like Vercel)
-const allowedOrigins = [
-  process.env.FRONTEND_URL,
+// Trust single proxy hop (Render reverse proxy) for accurate rate-limiting IP via req.ip
+app.set('trust proxy', 1);
+
+// Disable X-Powered-By at Express level and apply Helmet headers
+app.disable('x-powered-by');
+app.use(helmet({
+  xPoweredBy: false,
+  contentSecurityPolicy: false,
+  crossOriginOpenerPolicy: { policy: 'same-origin-allow-popups' },
+  crossOriginResourcePolicy: { policy: 'cross-origin' }
+}));
+
+const LOCAL_DEV_ORIGINS = [
   'http://localhost:5173',
+  'http://127.0.0.1:5173',
   'http://localhost:3000',
-  'http://127.0.0.1:5173'
-].filter(Boolean);
+  'http://127.0.0.1:3000'
+];
+
+const normalizeOrigin = (rawOrigin) => {
+  if (!rawOrigin || typeof rawOrigin !== 'string') return null;
+  const trimmed = rawOrigin.trim();
+  if (!trimmed || trimmed === '*' || trimmed.toLowerCase() === 'null') return null;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+    return parsed.origin;
+  } catch {
+    return null;
+  }
+};
+
+const getAllowedOrigins = () => {
+  const allowlist = new Set(LOCAL_DEV_ORIGINS);
+  const envCandidates = [
+    process.env.FRONTEND_URL,
+    ...(process.env.ALLOWED_ORIGINS ? process.env.ALLOWED_ORIGINS.split(',') : [])
+  ];
+  for (const candidate of envCandidates) {
+    const normalized = normalizeOrigin(candidate);
+    if (normalized) {
+      allowlist.add(normalized);
+    }
+  }
+  return allowlist;
+};
+
+app.locals.getAllowedOrigins = getAllowedOrigins;
 
 app.use(cors({
   origin: (origin, callback) => {
-    // Allow requests with no origin (e.g. mobile apps, curl, server-to-server)
-    // or if origin is in whitelist, or in non-production environments
-    if (!origin || allowedOrigins.includes(origin) || process.env.NODE_ENV !== 'production' || allowedOrigins.length === 0) {
-      callback(null, true);
-    } else {
-      callback(null, true); // Fallback to allow connection
+    // Allow non-browser / server-to-server / health-check requests that send no Origin header
+    if (!origin) {
+      return callback(null, true);
     }
+
+    const normalizedOrigin = normalizeOrigin(origin);
+    const allowedOrigins = getAllowedOrigins();
+
+    if (normalizedOrigin && allowedOrigins.has(normalizedOrigin)) {
+      return callback(null, true);
+    }
+
+    const corsErr = new Error('Not allowed by CORS');
+    corsErr.status = 403;
+    return callback(corsErr);
   },
   methods: ['GET', 'POST', 'DELETE', 'PUT', 'PATCH', 'OPTIONS'],
   credentials: true

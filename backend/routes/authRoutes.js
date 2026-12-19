@@ -10,14 +10,20 @@ const {
   resetPassword
 } = require('../controllers/authController');
 const { requireAuth } = require('../middleware/authMiddleware');
-const { forgotPasswordLimiter, resetPasswordLimiter } = require('../middleware/rateLimiter');
+const {
+  registerLimiter,
+  loginLimiter,
+  googleAuthLimiter,
+  forgotPasswordLimiter,
+  resetPasswordLimiter
+} = require('../middleware/rateLimiter');
 
-// Public authentication routes
-router.post('/register', register);
-router.post('/login', login);
-router.post('/google', googleAuth);
-router.post('/google/login', (req, res) => { req.body.mode = 'login'; return googleAuth(req, res); });
-router.post('/google/signup', (req, res) => { req.body.mode = 'signup'; return googleAuth(req, res); });
+// Public authentication routes (signup, login & Google flows rate-limited)
+router.post('/register', registerLimiter, register);
+router.post('/login', loginLimiter, login);
+router.post('/google', googleAuthLimiter, googleAuth);
+router.post('/google/login', googleAuthLimiter, (req, res) => { req.body.mode = 'login'; return googleAuth(req, res); });
+router.post('/google/signup', googleAuthLimiter, (req, res) => { req.body.mode = 'signup'; return googleAuth(req, res); });
 
 // Password Reset routes (rate-limited)
 router.post('/forgot-password', forgotPasswordLimiter, forgotPassword);

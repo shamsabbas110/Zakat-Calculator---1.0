@@ -15,6 +15,7 @@ const Auth = lazy(() => import('./pages/Auth.jsx'));
 const ForgotPassword = lazy(() => import('./pages/ForgotPassword.jsx'));
 const ResetPassword = lazy(() => import('./pages/ResetPassword.jsx'));
 const Profile = lazy(() => import('./pages/Profile.jsx'));
+const NotFound = lazy(() => import('./pages/NotFound.jsx'));
 
 // Page loading fallback component
 const PageLoader = () => (
@@ -80,8 +81,18 @@ export default function App() {
                   } 
                 />
 
-                {/* Admin Panel (Separate Administrative Access) */}
-                <Route path="/admin" element={<Admin />} />
+                {/* Admin Panel (Requires Authenticated Admin Role) */}
+                <Route
+                  path="/admin"
+                  element={
+                    <ProtectedRoute requireAdmin>
+                      <Admin />
+                    </ProtectedRoute>
+                  }
+                />
+
+                {/* Catch-all 404 Page */}
+                <Route path="*" element={<NotFound />} />
               </Routes>
             </Suspense>
           </div>

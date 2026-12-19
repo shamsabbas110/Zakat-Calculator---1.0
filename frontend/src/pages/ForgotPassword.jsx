@@ -97,10 +97,11 @@ export default function ForgotPassword() {
           /* Form State */
           <form onSubmit={handleSubmit} noValidate>
             <div className="input-group">
-              <label>Email Address</label>
+              <label htmlFor="forgot-email">Email Address</label>
               <div className="auth-input-wrapper">
                 <Mail size={18} className="auth-input-icon" />
                 <input
+                  id="forgot-email"
                   type="email"
                   name="email"
                   className="auth-input"

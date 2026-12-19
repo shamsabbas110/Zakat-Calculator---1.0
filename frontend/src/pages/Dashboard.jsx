@@ -1,19 +1,26 @@
 import { useState, useEffect, useCallback } from 'react';
 import {
   Wallet, TrendingUp, Calendar, ArrowUpRight,
-  BookOpen, Loader2, Trash2, Bell, X
+  BookOpen, Loader2, Trash2, Bell, X, AlertCircle
 } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import Marquee from '../components/Marquee';
 import { getZakatHistory, deleteZakatRecord } from '../services/api';
+import {
+  computeHistoryTotals,
+  getLastCalculatedDisplay,
+  formatDateOnlyDisplay,
+  parseDateOnlyToLocalNoon,
+  formatINR
+} from '../utils/historyTotals';
 import '../styles/Dashboard.css';
 
 /**
- * Dashboard — reads history from MongoDB (with localStorage fallback).
+ * Dashboard — reads live calculation history from MongoDB.
  *
  * Features:
  *  • GET /api/zakat/history on mount → populate history list & stat cards
- *  • DELETE /api/zakat/:id → remove record from UI + DB
+ *  • DELETE /api/zakat/:id → remove record from UI only after confirmed backend deletion
  *  • Notification banner if any record's nextDueDateGregorian ≤ today
  *  • Navigation buttons to Calculate Zakat and Missed Zakat pages
  */
@@ -25,27 +32,26 @@ export default function Dashboard() {
   const [loading, setLoading]         = useState(true);
   const [deleteId, setDeleteId]       = useState(null);   // id currently being deleted
   const [notification, setNotification] = useState(null); // string | null
+  const [historyError, setHistoryError] = useState('');   // load or delete failure feedback
 
-  /* ── DERIVED STAT TOTALS (computed from history) ── */
-  const totalPayable = history.reduce((s, r) => s + (r.zakatAmount  || 0), 0);
-  const totalWealth  = history.reduce((s, r) => s + (r.totalWealth  || 0), 0);
-  
-  // Format dates properly. If no history exists, default to today's date + time.
+  /* ── DERIVED STAT TOTALS (computed from history without double-counting missed wealth) ── */
+  const { totalZakat: totalPayable, totalWealth } = computeHistoryTotals(history);
+
   const getFormattedDate = (record) => {
     if (!record || !record.createdAt) {
-      const d = new Date();
-      return `${String(d.getDate()).padStart(2,'0')}-${String(d.getMonth()+1).padStart(2,'0')}-${d.getFullYear()}`;
+      return 'Not calculated yet';
     }
-    
     const d = new Date(record.createdAt);
+    if (Number.isNaN(d.getTime())) {
+      return 'Not calculated yet';
+    }
     const day = String(d.getDate()).padStart(2, '0');
     const month = String(d.getMonth() + 1).padStart(2, '0');
     const year = d.getFullYear();
     const time = d.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: true });
-    
     return `${day}-${month}-${year} • ${time}`;
   };
-  
+
   const convertNumerals = (str) => {
     if (!str) return '';
     const numerals = {
@@ -55,31 +61,24 @@ export default function Dashboard() {
     return str.split('').map(char => numerals[char] || char).join('');
   };
 
-  const lastCalc = history.length > 0 ? getFormattedDate(history[0]) : getFormattedDate(null);
+  const lastCalc = getLastCalculatedDisplay(history);
 
   /* ═══════════════════════════════════════════════════
      NOTIFICATION CHECK
      Fires if any record's nextDueDateGregorian is today or in the past.
-     The date format from the backend / localStorage is e.g. "June 2018"
-     so we compare year+month only (most practical for Hijri approximations).
   ═══════════════════════════════════════════════════ */
   const checkNotifications = useCallback((records) => {
     const now = new Date();
     const overdue = records.find(r => {
       if (!r.nextDueDateGregorian) return false;
       const cleanDate = convertNumerals(r.nextDueDateGregorian);
-      const due = new Date(cleanDate);
-      return !isNaN(due.getTime()) && due <= now;
+      const due = parseDateOnlyToLocalNoon(cleanDate);
+      return due !== null && due <= now;
     });
     if (overdue) {
       const cleanDate = convertNumerals(overdue.nextDueDateGregorian);
-      const d = new Date(cleanDate);
-      let fmt = cleanDate;
-      
-      if (!isNaN(d.getTime())) {
-        fmt = `${String(d.getDate()).padStart(2,'0')}-${String(d.getMonth()+1).padStart(2,'0')}-${d.getFullYear()}`;
-      }
-      
+      const fmt = formatDateOnlyDisplay(cleanDate) || cleanDate;
+
       setNotification(
         `🚨 Your Zakat cycle has completed! Your Hawl anniversary was ${fmt}. Please recalculate your current wealth.`
       );
@@ -87,21 +86,21 @@ export default function Dashboard() {
   }, []);
 
   /* ═══════════════════════════════════════════════════
-     LOAD HISTORY — tries backend first, localStorage fallback
+     LOAD HISTORY — live backend source of truth (never masks errors with stale cache)
   ═══════════════════════════════════════════════════ */
   const loadHistory = useCallback(async () => {
     setLoading(true);
+    setHistoryError('');
     try {
-      // getZakatHistory() now returns the array directly (unwrapped in api.js)
       const records = await getZakatHistory();
       const list = Array.isArray(records) ? records : [];
       setHistory(list);
       checkNotifications(list);
-    } catch {
-      // Backend offline — fall back to localStorage
-      const local = JSON.parse(localStorage.getItem('zakatHistory') || '[]');
-      setHistory(local);
-      checkNotifications(local);
+    } catch (err) {
+      setHistory([]);
+      setHistoryError(
+        err.response?.data?.message || 'Unable to load calculation history from the server. Please check your connection and try again.'
+      );
     } finally {
       setLoading(false);
     }
@@ -110,30 +109,26 @@ export default function Dashboard() {
   useEffect(() => { loadHistory(); }, [loadHistory]);
 
   /* ═══════════════════════════════════════════════════
-     DELETE RECORD
+     DELETE RECORD — remove from UI only after backend confirms
   ═══════════════════════════════════════════════════ */
   const handleDelete = async (record) => {
-    // Use MongoDB _id if available, otherwise the local id
+    if (deleteId) return;
     const id = record._id || record.id;
     setDeleteId(id);
+    setHistoryError('');
 
     try {
-      // Try backend delete
-      await deleteZakatRecord(id);
-    } catch {
-      // Backend offline — just remove from localStorage
-      console.warn('Backend delete failed, removing from local storage only.');
+      if (record._id) {
+        await deleteZakatRecord(record._id);
+      }
+      setHistory(prev => prev.filter(r => (r._id || r.id) !== id));
+    } catch (err) {
+      setHistoryError(
+        err.response?.data?.message || 'Failed to delete calculation record from the server. The record has been preserved.'
+      );
+    } finally {
+      setDeleteId(null);
     }
-
-    // Always remove from UI state + localStorage
-    setHistory(prev => prev.filter(r => (r._id || r.id) !== id));
-    const local = JSON.parse(localStorage.getItem('zakatHistory') || '[]');
-    localStorage.setItem(
-      'zakatHistory',
-      JSON.stringify(local.filter(r => (r._id || r.id) !== id))
-    );
-
-    setDeleteId(null);
   };
 
   /* ═══════════════════════════════════════════════════
@@ -194,7 +189,7 @@ export default function Dashboard() {
             <Wallet size={20} style={{ color: '#f59e0b' }} />
           </div>
           <p className="stat-card__label">Total Payable Zakat</p>
-          <h2 className="stat-card__value">₹{totalPayable.toFixed(2)}</h2>
+          <h2 className="stat-card__value">{formatINR(totalPayable)}</h2>
           <p className="stat-card__note">2.5% of total wealth</p>
         </div>
 
@@ -203,7 +198,7 @@ export default function Dashboard() {
             <TrendingUp size={20} style={{ color: '#10b981' }} />
           </div>
           <p className="stat-card__label">Total Wealth Assessed</p>
-          <h2 className="stat-card__value">₹{totalWealth.toFixed(2)}</h2>
+          <h2 className="stat-card__value">{formatINR(totalWealth)}</h2>
           <p className="stat-card__note">Cash + Gold + Silver</p>
         </div>
 
@@ -233,6 +228,40 @@ export default function Dashboard() {
             </button>
           </div>
 
+          {/* History load/delete error */}
+          {historyError && (
+            <div
+              role="alert"
+              style={{
+                background: 'rgba(239, 68, 68, 0.1)',
+                border: '1px solid rgba(239, 68, 68, 0.35)',
+                borderRadius: '10px',
+                padding: '0.75rem 1rem',
+                marginBottom: '0.85rem',
+                color: '#fca5a5',
+                fontSize: '0.84rem',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: '0.75rem',
+                flexWrap: 'wrap'
+              }}
+            >
+              <span style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+                <AlertCircle size={16} color="#ef4444" />
+                {historyError}
+              </span>
+              <button
+                type="button"
+                className="dash__nav-btn"
+                onClick={loadHistory}
+                style={{ fontSize: '0.78rem' }}
+              >
+                Retry
+              </button>
+            </div>
+          )}
+
           {/* Loading spinner */}
           {loading && (
             <div className="dash__loading">
@@ -242,7 +271,7 @@ export default function Dashboard() {
           )}
 
           {/* Empty state */}
-          {!loading && history.length === 0 && (
+          {!loading && !historyError && history.length === 0 && (
             <div className="dash__empty">
               <p>No calculations yet.</p>
               <p>
@@ -269,22 +298,13 @@ export default function Dashboard() {
                           {record.type || 'Zakat'}
                           {record.nextDueDateGregorian && (
                             <span className="dash__due-badge">
-                              Due: {(() => {
-                                const cleanDate = convertNumerals(record.nextDueDateGregorian);
-                                const d = new Date(cleanDate);
-                                if (isNaN(d.getTime())) return cleanDate; 
-                                
-                                const day = String(d.getDate()).padStart(2, '0');
-                                const month = String(d.getMonth() + 1).padStart(2, '0');
-                                const year = d.getFullYear();
-                                return `${day}-${month}-${year}`;
-                              })()}
+                              Due: {formatDateOnlyDisplay(convertNumerals(record.nextDueDateGregorian))}
                             </span>
                           )}
                         </p>
                         <p className="dash__history-value">
                           <span style={{ color: '#f59e0b' }}>
-                            ₹{(record.zakatAmount || 0).toFixed(2)}
+                            {formatINR(record.zakatAmount || 0)}
                           </span>
                           <span className="dash__history-date">
                             {getFormattedDate(record)}

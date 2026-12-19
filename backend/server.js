@@ -1,6 +1,15 @@
 require("node:dns/promises").setServers(["1.1.1.1", "8.8.8.8"]);
 const path = require('path');
 require('dotenv').config({ path: path.join(__dirname, '.env') });
+const { getJwtSecret } = require('./config/jwt');
+
+try {
+  getJwtSecret();
+} catch (err) {
+  console.error(err.message);
+  process.exit(1);
+}
+
 const app = require('./app');
 const connectDB = require('./config/db');
 const { initCron } = require('./utils/cronJob');

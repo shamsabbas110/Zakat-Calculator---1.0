@@ -4,37 +4,26 @@ const moment = require('moment-hijri');
 require('moment-timezone'); // Extends the moment object above
 const mongoose = require('mongoose');
 const PastRate = require('../models/PastRate');
+const {
+  getAdjustedHijriDate,
+  getUtcDayName,
+  getTodayIstMidnightUtc,
+  carryForwardMissingWeekends
+} = require('./weekendCarryForward');
 
 // Force English locale
 moment.locale('en');
 
-const hijriMonths = [
-  "Muharram", "Safar", "Rabi' al-awwal", "Rabi' al-thani",
-  "Jumada al-ula", "Jumada al-akhira", "Rajab", "Sha'ban",
-  "Ramadan", "Shawwal", "Dhu al-Qi'dah", "Dhu al-Hijjah"
-];
-
-function getAdjustedHijriDate(date) {
-  // Lock to IST and apply -1 day adjustment for local moon sighting
-  const m = moment(date).tz('Asia/Kolkata').subtract(1, 'days');
-  const iDay = m.iDate();
-  const iMonth = m.iMonth(); 
-  const iYear = m.iYear();
-  const hijriStr = `${iDay} ${hijriMonths[iMonth]} ${iYear} AH`;
-  
-  console.log(`[DateFix] IST Date: ${m.format('YYYY-MM-DD')} => Hijri: ${hijriStr}`);
-  return hijriStr;
-}
-
 // Website helper emulators
 function D(y, m, d) { return new Date(Date.UTC(y, m - 1, d)); }
 function R(v, p) { return v / Math.pow(10, p); }
+function getIstCurrentYear(now = new Date()) { return moment(now).tz('Asia/Kolkata').year(); }
 
 async function updateRates(forceSync = false) {
   try {
     console.log(`[Cron] Updating rates at ${new Date().toISOString()}`);
     const headers = { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36' };
-    const currentYear = new Date().getFullYear();
+    const currentYear = getIstCurrentYear();
 
     // 1. Scrape Gold
     const goldRes = await axios.get(`https://www.rupeerates.in/gold/${currentYear}`, { headers });
@@ -44,69 +33,88 @@ async function updateRates(forceSync = false) {
     const silverRes = await axios.get(`https://www.rupeerates.in/silver/${currentYear}`, { headers });
     const silverMatches = silverRes.data.match(/chart_MetalChart\.addChartGroup\(.*?,\[(.*?)\]\);/);
 
-    if (!goldMatches || !silverMatches) {
-      console.error('[Cron] Could not find data arrays on website');
-      return;
+    let latestDate = null;
+    let goldPrice = null;
+    let silverPrice = null;
+    let hDate = null;
+
+    if (goldMatches && silverMatches && goldMatches[1].trim() && silverMatches[1].trim()) {
+      const goldItems = goldMatches[1].split('],[');
+      const lastGoldItem = goldItems[goldItems.length - 1];
+      const goldParts = lastGoldItem.match(/D\((\d+),(\d+),(\d+)\),R\((\d+),(\d+)\)/);
+
+      const silverItems = silverMatches[1].split('],[');
+      const lastSilverItem = silverItems[silverItems.length - 1];
+      const silverParts = lastSilverItem.match(/D\((\d+),(\d+),(\d+)\),R\((\d+),(\d+)\)/);
+
+      if (goldParts && silverParts) {
+        latestDate = D(goldParts[1], goldParts[2], goldParts[3]);
+        goldPrice = R(goldParts[4], goldParts[5]);
+        silverPrice = R(silverParts[4], silverParts[5]);
+
+        // 3. Save to DB (Only if it's a real new date from website)
+        hDate = getAdjustedHijriDate(latestDate);
+        const dayName = getUtcDayName(latestDate);
+
+        await PastRate.findOneAndUpdate(
+          { date: latestDate },
+          {
+            day: dayName,
+            hijriDate: hDate,
+            goldRatePerGram: goldPrice,
+            silverRatePerGram: silverPrice,
+            isCarriedForward: false
+          },
+          { upsert: true, new: true }
+        );
+
+        console.log(`[Cron] Successfully updated rates for ${latestDate.toISOString().split('T')[0]} (${dayName})`);
+      } else {
+        console.warn(`[Cron] No parseable rate items yet for ${currentYear}; running weekend lookback only.`);
+      }
+    } else {
+      console.warn(`[Cron] No chart data arrays available yet for ${currentYear}; running weekend lookback only.`);
     }
 
-    const goldItems = goldMatches[1].split('],[');
-    const lastGoldItem = goldItems[goldItems.length - 1];
-    const goldParts = lastGoldItem.match(/D\((\d+),(\d+),(\d+)\),R\((\d+),(\d+)\)/);
-    const latestDate = D(goldParts[1], goldParts[2], goldParts[3]);
-    const goldPrice = R(goldParts[4], goldParts[5]);
+    // --- WEEKEND-ONLY CARRY-FORWARD LOOKBACK ---
+    // Repairs missing Saturday/Sunday entries using their preceding Friday even if
+    // Monday's real rate was already published before this cron run, without ever
+    // filling missing weekdays or overwriting existing records.
+    let finalResult = latestDate ? { date: latestDate, goldPrice, silverPrice, hDate } : null;
+    const today = getTodayIstMidnightUtc();
+    const minSupported = new Date('2021-01-01T00:00:00.000Z');
+    const lookbackStart = new Date(today);
+    lookbackStart.setUTCDate(lookbackStart.getUTCDate() - 30);
+    const windowStart = lookbackStart < minSupported ? minSupported : lookbackStart;
 
-    const silverItems = silverMatches[1].split('],[');
-    const lastSilverItem = silverItems[silverItems.length - 1];
-    const silverParts = lastSilverItem.match(/D\((\d+),(\d+),(\d+)\),R\((\d+),(\d+)\)/);
-    const silverPrice = R(silverParts[4], silverParts[5]);
+    const weekendSummary = await carryForwardMissingWeekends({
+      startDate: windowStart,
+      endDate: today
+    });
+    if (weekendSummary.inserted.length > 0) {
+      console.log(`[Cron] Carried forward ${weekendSummary.inserted.length} missing weekend rate(s).`);
+    }
 
-    // 3. Save to DB (Only if it's a real new date from website)
-    const hDate = getAdjustedHijriDate(latestDate);
-    const dayName = new Intl.DateTimeFormat('en-US', { weekday: 'long' }).format(latestDate);
-    
-    await PastRate.findOneAndUpdate(
-      { date: latestDate },
-      { 
-        day: dayName,
-        hijriDate: hDate,
-        goldRatePerGram: goldPrice,
-        silverRatePerGram: silverPrice,
-        isCarriedForward: false
-      },
-      { upsert: true, new: true }
-    );
-
-    console.log(`[Cron] Successfully updated rates for ${latestDate.toISOString().split('T')[0]} (${dayName})`);
-
-    // --- AUTOMATIC GAP FILLING LOGIC (Ensures Saturday/Sunday get Friday's rates) ---
-    let finalResult = { date: latestDate, goldPrice, silverPrice, hDate };
-
-    // We always want to fill gaps up to Today (IST)
-   const todayIST = moment().tz('Asia/Kolkata');
-
-   const today = new Date(Date.UTC(todayIST.year(), todayIST.month(), todayIST.date()));
-    
-    if (today > latestDate) {
-        console.log(`[Cron] Gap detected between ${latestDate.toISOString().split('T')[0]} and today. Filling gaps...`);
-        let tempDate = new Date(latestDate);
-        tempDate.setUTCDate(tempDate.getUTCDate() + 1);
-        while (tempDate <= today) {
-            const d = new Date(tempDate);
-            await PastRate.findOneAndUpdate(
-                { date: d },
-                { 
-                    day: new Intl.DateTimeFormat('en-US', { weekday: 'long' }).format(d),
-                    hijriDate: getAdjustedHijriDate(d),
-                    goldRatePerGram: goldPrice,
-                    silverRatePerGram: silverPrice,
-                    isCarriedForward: true
-                },
-                { upsert: true }
-            );
-            tempDate.setDate(tempDate.getDate() + 1);
+    if (!finalResult || today > latestDate) {
+      const todayDoc = await PastRate.findOne({ date: today }).lean();
+      if (todayDoc) {
+        finalResult = {
+          date: today,
+          goldPrice: todayDoc.goldRatePerGram,
+          silverPrice: todayDoc.silverRatePerGram,
+          hDate: todayDoc.hijriDate
+        };
+      } else if (!finalResult) {
+        const newestDoc = await PastRate.findOne().sort({ date: -1 }).lean();
+        if (newestDoc) {
+          finalResult = {
+            date: newestDoc.date,
+            goldPrice: newestDoc.goldRatePerGram,
+            silverPrice: newestDoc.silverRatePerGram,
+            hDate: newestDoc.hijriDate
+          };
         }
-        console.log(`[Cron] Automatic Sync successful up to ${moment(today).format('YYYY-MM-DD')}`);
-        finalResult = { date: today, goldPrice, silverPrice, hDate: getAdjustedHijriDate(today) };
+      }
     }
 
     return finalResult;
@@ -140,4 +148,4 @@ const initCron = () => {
   updateRates(false);
 };
 
-module.exports = { initCron, updateRates };
+module.exports = { initCron, updateRates, getIstCurrentYear };

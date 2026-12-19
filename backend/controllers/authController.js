@@ -3,12 +3,21 @@ const jwt = require('jsonwebtoken');
 const crypto = require('crypto');
 const { OAuth2Client } = require('google-auth-library');
 const User = require('../models/User');
-const { sendPasswordResetEmail, hasMockEmailSender } = require('../services/passwordResetEmailService');
+const {
+  sendPasswordResetEmail,
+  getEmailDeliveryConfiguration
+} = require('../services/passwordResetEmailService');
+const { getJwtSecret } = require('../config/jwt');
 
-const JWT_SECRET = process.env.JWT_SECRET || 'zakat_calc_default_secure_secret_2026';
-const GOOGLE_CLIENT_ID = process.env.GOOGLE_CLIENT_ID;
+const getConfiguredGoogleClientId = () => {
+  const clientId = process.env.GOOGLE_CLIENT_ID;
+  if (typeof clientId !== 'string' || !clientId.trim()) {
+    return null;
+  }
+  return clientId.trim();
+};
 
-const googleClient = new OAuth2Client(GOOGLE_CLIENT_ID);
+const googleClient = new OAuth2Client();
 // RFC-compliant email regex: rejects abc, test@, @gmail.com, user@gmail, user@@gmail.com
 const EMAIL_REGEX = /^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$/;
 
@@ -22,7 +31,7 @@ const generateToken = (user) => {
       email: user.email,
       role: user.role
     },
-    JWT_SECRET,
+    getJwtSecret(),
     { expiresIn: '7d' }
   );
 };
@@ -223,6 +232,7 @@ const login = async (req, res) => {
 
 /**
  * Verify Google ID Token Helper
+ * Strictly requires a configured GOOGLE_CLIENT_ID audience in non-mock verification paths.
  */
 const verifyGoogleIdToken = async (credential) => {
   // Support mock tokens strictly in test mode for automated test suites
@@ -231,9 +241,16 @@ const verifyGoogleIdToken = async (credential) => {
     return JSON.parse(raw);
   }
 
+  const clientId = getConfiguredGoogleClientId();
+  if (!clientId) {
+    const cfgError = new Error('Google Sign-In is not configured on the server.');
+    cfgError.code = 'GOOGLE_CLIENT_ID_MISSING';
+    throw cfgError;
+  }
+
   const ticket = await googleClient.verifyIdToken({
     idToken: credential,
-    audience: GOOGLE_CLIENT_ID || undefined
+    audience: clientId
   });
   return ticket.getPayload();
 };
@@ -260,6 +277,13 @@ const googleAuth = async (req, res) => {
       // Verify token cryptographically with Google's public certificates
       payload = await verifyGoogleIdToken(credential);
     } catch (verifyError) {
+      if (verifyError.code === 'GOOGLE_CLIENT_ID_MISSING') {
+        console.error('Google Auth Configuration Error:', verifyError.message);
+        return res.status(503).json({
+          success: false,
+          message: 'Google authentication is temporarily unavailable.'
+        });
+      }
       console.error('Google Token Verification Failed:', verifyError.message);
       return res.status(401).json({
         success: false,
@@ -474,28 +498,22 @@ const forgotPassword = async (req, res) => {
       });
     }
 
+    // Delivery Guard BEFORE database lookup so disabled/unconfigured service
+    // never creates tokens or reveals account/provider state
+    const deliveryConfig = getEmailDeliveryConfiguration();
+    if (!deliveryConfig.active) {
+      return res.status(503).json({
+        success: false,
+        message: 'Password reset via email is temporarily unavailable. Please contact support or try again later.'
+      });
+    }
+
     const user = await User.findOne({ email: normalizedEmail }).select('+password +resetPasswordToken +resetPasswordExpires');
     // Google-only account check: cannot reset non-existent password
     if (user && user.authProvider === 'google' && !user.password) {
       return res.status(400).json({
         success: false,
         message: 'This account was created with Google Sign-In and does not use a password. Please sign in with Google.'
-      });
-    }
-
-    // Delivery Guard: Check if email delivery or development preview is active
-    const provider = (process.env.EMAIL_PROVIDER || 'disabled').toLowerCase().trim();
-    const nodeEnv = process.env.NODE_ENV || 'development';
-    const isDevPreview = nodeEnv === 'development' && process.env.ENABLE_DEV_RESET_PREVIEW === 'true';
-    const isMockActive = hasMockEmailSender();
-    const isEmailEnabled = provider !== 'disabled';
-
-    // If email delivery is disabled, dev preview is not active, and no test mock is registered:
-    // Do NOT generate a token in DB. Do NOT claim an email was sent. Return clear unavailable message.
-    if (!isEmailEnabled && !isDevPreview && !isMockActive) {
-      return res.status(503).json({
-        success: false,
-        message: 'Password reset via email is temporarily unavailable. Please contact support or try again later.'
       });
     }
 
@@ -638,5 +656,7 @@ module.exports = {
   getMe,
   updateProfile,
   forgotPassword,
-  resetPassword
+  resetPassword,
+  verifyGoogleIdToken,
+  googleClient
 };

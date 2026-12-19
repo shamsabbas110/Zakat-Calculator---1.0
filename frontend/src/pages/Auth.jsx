@@ -196,10 +196,11 @@ export default function Auth() {
         <form onSubmit={handleSubmit} noValidate>
           {mode === 'register' && (
             <div className="input-group">
-              <label>Full Name</label>
+              <label htmlFor="auth-name">Full Name</label>
               <div className="auth-input-wrapper">
                 <User size={18} className="auth-input-icon" />
                 <input
+                  id="auth-name"
                   type="text"
                   name="name"
                   className="auth-input"
@@ -215,10 +216,11 @@ export default function Auth() {
           )}
 
           <div className="input-group">
-            <label>Email Address</label>
+            <label htmlFor="auth-email">Email Address</label>
             <div className="auth-input-wrapper">
               <Mail size={18} className="auth-input-icon" />
               <input
+                id="auth-email"
                 type="email"
                 name="email"
                 className="auth-input"
@@ -232,10 +234,11 @@ export default function Auth() {
           </div>
 
           <div className="input-group">
-            <label>Password</label>
+            <label htmlFor="auth-password">Password</label>
             <div className="auth-input-wrapper">
               <Lock size={18} className="auth-input-icon" />
               <input
+                id="auth-password"
                 type={showPassword ? 'text' : 'password'}
                 name="password"
                 className="auth-input"

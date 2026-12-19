@@ -1,6 +1,17 @@
-import { useEffect, useRef, useState, useCallback } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useAuth } from '../context/AuthContext';
 import { Loader2, AlertCircle } from 'lucide-react';
+
+// Module-level GSI initialization guards prevent repeated google.accounts.id.initialize()
+// calls across React rerenders, remounts, ResizeObserver firings, and tab switches (M12).
+let gsiInitializedClientId = null;
+let activeCredentialHandler = null;
+
+const sharedCredentialCallback = (response) => {
+  if (typeof activeCredentialHandler === 'function') {
+    activeCredentialHandler(response);
+  }
+};
 
 export default function GoogleLoginButton({ mode = 'login', onSuccess }) {
   const { googleLogin, loading } = useAuth();
@@ -9,15 +20,18 @@ export default function GoogleLoginButton({ mode = 'login', onSuccess }) {
 
   const clientId = import.meta.env.VITE_GOOGLE_CLIENT_ID;
 
-  const handleCredentialResponse = useCallback(async (response) => {
-    if (!response || !response.credential) {
-      setInitError('No credential received from Google.');
-      return;
-    }
-    const result = await googleLogin(response.credential, mode);
-    if (result && result.success && onSuccess) {
-      onSuccess(result.user);
-    }
+  // Keep latest callback handler in sync without re-initializing Google Identity Services
+  useEffect(() => {
+    activeCredentialHandler = async (response) => {
+      if (!response || !response.credential) {
+        setInitError('No credential received from Google.');
+        return;
+      }
+      const result = await googleLogin(response.credential, mode);
+      if (result && result.success && onSuccess) {
+        onSuccess(result.user);
+      }
+    };
   }, [googleLogin, mode, onSuccess]);
 
   useEffect(() => {
@@ -25,44 +39,54 @@ export default function GoogleLoginButton({ mode = 'login', onSuccess }) {
       return;
     }
 
+    let cancelled = false;
     let lastRenderedWidth = 0;
+    let lastRenderedMode = null;
 
-    // Function to initialize and render Google button sized to available container width
+    // Initialize GSI once per clientId, then only renderButton when size or mode changes
     const renderGoogleButton = (force = false) => {
-      if (window.google?.accounts?.id && buttonRef.current) {
-        const availableWidth = Math.floor(buttonRef.current.clientWidth || 320);
-        const targetWidth = Math.min(320, Math.max(200, availableWidth));
+      if (cancelled || !window.google?.accounts?.id || !buttonRef.current) return;
 
-        if (!force && lastRenderedWidth === targetWidth && buttonRef.current.childElementCount > 0) {
-          return;
-        }
+      const availableWidth = Math.floor(buttonRef.current.clientWidth || 320);
+      const targetWidth = Math.min(320, Math.max(200, availableWidth));
 
-        try {
+      if (
+        !force &&
+        lastRenderedWidth === targetWidth &&
+        lastRenderedMode === mode &&
+        buttonRef.current.childElementCount > 0
+      ) {
+        return;
+      }
+
+      try {
+        if (gsiInitializedClientId !== clientId) {
           window.google.accounts.id.initialize({
             client_id: clientId,
-            callback: handleCredentialResponse,
+            callback: sharedCredentialCallback,
             auto_select: false,
             cancel_on_tap_outside: true
           });
-
-          buttonRef.current.innerHTML = '';
-          lastRenderedWidth = targetWidth;
-
-          // Render official Google button
-          // mode === 'signup' renders "Sign up with Google", mode === 'login' renders "Continue with Google"
-          window.google.accounts.id.renderButton(buttonRef.current, {
-            type: 'standard',
-            theme: 'filled_black',
-            size: 'large',
-            text: mode === 'signup' ? 'signup_with' : 'continue_with',
-            shape: 'pill',
-            width: targetWidth,
-            logo_alignment: 'center'
-          });
-        } catch (err) {
-          console.error('Google Identity initialization error:', err);
-          setInitError('Failed to initialize Google Sign-In.');
+          gsiInitializedClientId = clientId;
         }
+
+        buttonRef.current.innerHTML = '';
+        lastRenderedWidth = targetWidth;
+        lastRenderedMode = mode;
+
+        // mode === 'signup' renders "Sign up with Google", mode === 'login' renders "Continue with Google"
+        window.google.accounts.id.renderButton(buttonRef.current, {
+          type: 'standard',
+          theme: 'filled_black',
+          size: 'large',
+          text: mode === 'signup' ? 'signup_with' : 'continue_with',
+          shape: 'pill',
+          width: targetWidth,
+          logo_alignment: 'center'
+        });
+      } catch (err) {
+        console.error('Google Identity initialization error:', err);
+        setInitError('Failed to initialize Google Sign-In.');
       }
     };
 
@@ -79,31 +103,33 @@ export default function GoogleLoginButton({ mode = 'login', onSuccess }) {
     if (window.google?.accounts?.id) {
       renderGoogleButton(true);
       return () => {
-        if (resizeObserver) resizeObserver.disconnect();
-      };
-    } else {
-      // Check every 200ms up to 5s for the script to load
-      const interval = setInterval(() => {
-        if (window.google?.accounts?.id) {
-          clearInterval(interval);
-          renderGoogleButton(true);
-        }
-      }, 200);
-
-      const timeout = setTimeout(() => {
-        clearInterval(interval);
-        if (!window.google?.accounts?.id) {
-          setInitError('Google Sign-In script could not be loaded.');
-        }
-      }, 5000);
-
-      return () => {
-        clearInterval(interval);
-        clearTimeout(timeout);
+        cancelled = true;
         if (resizeObserver) resizeObserver.disconnect();
       };
     }
-  }, [clientId, mode, handleCredentialResponse]);
+
+    // Check every 200ms up to 5s for the GSI script to load
+    const interval = setInterval(() => {
+      if (window.google?.accounts?.id) {
+        clearInterval(interval);
+        renderGoogleButton(true);
+      }
+    }, 200);
+
+    const timeout = setTimeout(() => {
+      clearInterval(interval);
+      if (!cancelled && !window.google?.accounts?.id) {
+        setInitError('Google Sign-In script could not be loaded.');
+      }
+    }, 5000);
+
+    return () => {
+      cancelled = true;
+      clearInterval(interval);
+      clearTimeout(timeout);
+      if (resizeObserver) resizeObserver.disconnect();
+    };
+  }, [clientId, mode]);
 
   // If Client ID is not configured yet, show a clear guidance card
   if (!clientId) {

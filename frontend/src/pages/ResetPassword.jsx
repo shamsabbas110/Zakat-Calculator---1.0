@@ -122,10 +122,11 @@ export default function ResetPassword() {
           /* Form State */
           <form onSubmit={handleSubmit} noValidate>
             <div className="input-group">
-              <label>New Password</label>
+              <label htmlFor="reset-password">New Password</label>
               <div className="auth-input-wrapper">
                 <Lock size={18} className="auth-input-icon" />
                 <input
+                  id="reset-password"
                   type={showPassword ? 'text' : 'password'}
                   name="password"
                   className="auth-input"
@@ -149,10 +150,11 @@ export default function ResetPassword() {
             </div>
 
             <div className="input-group">
-              <label>Confirm New Password</label>
+              <label htmlFor="reset-confirm-password">Confirm New Password</label>
               <div className="auth-input-wrapper">
                 <Lock size={18} className="auth-input-icon" />
                 <input
+                  id="reset-confirm-password"
                   type={showConfirmPassword ? 'text' : 'password'}
                   name="confirmPassword"
                   className="auth-input"

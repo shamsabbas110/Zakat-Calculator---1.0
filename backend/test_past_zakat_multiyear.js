@@ -14,6 +14,7 @@ const http = require('http');
 const axios = require('axios');
 const mongoose = require('mongoose');
 const connectDB = require('./config/db');
+const PastRate = require('./models/PastRate');
 const app = require('./app');
 
 const ZAKAT_RATE = 0.025;
@@ -189,30 +190,43 @@ async function runTests() {
     });
 
     // ---------------------------------------------------------------
-    // CASE 5: Missing historical rate data (pre-2021 year + valid years)
+    // CASE 5: Missing historical rate data (valid 2021+ date with missing year + valid years)
     // ---------------------------------------------------------------
     await runCase('Case 5: Missing historical rate data handled as missing, NOT zero Zakat', async () => {
-      // 2019-09-15 is ~15 Muharram 1441 AH -> +1 year is 1442 AH (Sep 2020, pre-2021 -> missing)
-      // +2 years is 1443 AH (Aug 2021 -> exists in DB), +3 years is 1444 AH (Aug 2022 -> exists in DB)
-      const res = await axios.post(`${baseURL}/api/zakat/past-bulk`, {
-        startDate: '2019-09-15',
-        yearsCount: 3,
-        wealthArray: [
-          { cash: 500000, goldGm: 0, silverGm: 0 }, // 1442 AH (2020) - Rate Data Missing
-          { cash: 200000, goldGm: 0, silverGm: 0 }, // 1443 AH (2021) - Valid rate -> 5000
-          { cash: 300000, goldGm: 0, silverGm: 0 }  // 1444 AH (2022) - Valid rate -> (300000 - 5000) * 0.025 = 7375
-        ]
-      });
+      // 2021-01-15 is 1 Jumada al-akhira 1442 AH -> +1 year is 1443 AH (stubbed missing),
+      // +2 years is 1444 AH (exists in DB), +3 years is 1445 AH (exists in DB)
+      const originalFindOne = PastRate.findOne.bind(PastRate);
+      PastRate.findOne = (query, ...rest) => {
+        const pattern = query?.hijriDate?.source || String(query?.hijriDate || '');
+        if (pattern.includes('1443')) {
+          return { lean: async () => null };
+        }
+        return originalFindOne(query, ...rest);
+      };
 
-      assert.strictEqual(res.data.yearlyBreakdown.length, 3);
-      const [yMissing, y2, y3] = res.data.yearlyBreakdown;
-      assert.strictEqual(yMissing.status, 'Rate Data Missing');
-      assert.strictEqual(yMissing.rateMissing, true);
-      assert.strictEqual(yMissing.zakatAmount, null, 'Missing rate must NOT be reported as zakatAmount: 0');
-      assert.ok(approxEqual(y2.zakatAmount, 5000), 'Year 2 must calculate normally');
-      assert.ok(approxEqual(y3.zakatAmount, 7375), 'Year 3 must calculate normally');
-      assert.ok(approxEqual(res.data.totalPendingZakat, 5000 + 7375));
-      console.log(`  Year 1 status=${yMissing.status}, zakatAmount=${yMissing.zakatAmount}; Year 2=${y2.zakatAmount}, Year 3=${y3.zakatAmount}`);
+      try {
+        const res = await axios.post(`${baseURL}/api/zakat/past-bulk`, {
+          startDate: '2021-01-15',
+          yearsCount: 3,
+          wealthArray: [
+            { cash: 500000, goldGm: 0, silverGm: 0 }, // 1443 AH - Rate Data Missing
+            { cash: 200000, goldGm: 0, silverGm: 0 }, // 1444 AH - Valid rate -> 5000
+            { cash: 300000, goldGm: 0, silverGm: 0 }  // 1445 AH - Valid rate -> (300000 - 5000) * 0.025 = 7375
+          ]
+        });
+
+        assert.strictEqual(res.data.yearlyBreakdown.length, 3);
+        const [yMissing, y2, y3] = res.data.yearlyBreakdown;
+        assert.strictEqual(yMissing.status, 'Rate Data Missing');
+        assert.strictEqual(yMissing.rateMissing, true);
+        assert.strictEqual(yMissing.zakatAmount, null, 'Missing rate must NOT be reported as zakatAmount: 0');
+        assert.ok(approxEqual(y2.zakatAmount, 5000), 'Year 2 must calculate normally');
+        assert.ok(approxEqual(y3.zakatAmount, 7375), 'Year 3 must calculate normally');
+        assert.ok(approxEqual(res.data.totalPendingZakat, 5000 + 7375));
+        console.log(`  Year 1 status=${yMissing.status}, zakatAmount=${yMissing.zakatAmount}; Year 2=${y2.zakatAmount}, Year 3=${y3.zakatAmount}`);
+      } finally {
+        PastRate.findOne = originalFindOne;
+      }
     });
 
     // ---------------------------------------------------------------

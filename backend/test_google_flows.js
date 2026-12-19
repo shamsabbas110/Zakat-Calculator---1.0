@@ -289,18 +289,28 @@ async function runGoogleFlowTests() {
       console.log('  Cross-user deletion attempt blocked with 404: OK');
     }
 
-    // 8e. Admin manual rate update still requires correct passphrase
+    // 8e. Admin manual rate update requires authenticated admin JWT (401 without token, 403 for non-admin user)
     try {
       await axios.post(`${baseURL}/api/zakat/update-manual-rates`, {
-        password: 'wrong_password',
         goldRate: 10000,
         silverRate: 150
       });
-      throw new Error('Expected 401 for wrong admin password');
+      throw new Error('Expected 401 for unauthenticated admin endpoint call');
     } catch (adminErr) {
-      assert(adminErr.response && adminErr.response.status === 401, 'Admin endpoint must return 401');
-      assert(adminErr.response.data.message === 'Unauthorized', 'Expected message "Unauthorized"');
-      console.log('  Admin passphrase protection intact (401 Unauthorized): OK');
+      assert(adminErr.response && adminErr.response.status === 401, 'Admin endpoint must return 401 without token');
+      console.log('  Admin unauthenticated protection intact (401 Unauthorized): OK');
+    }
+
+    try {
+      await axios.post(
+        `${baseURL}/api/zakat/update-manual-rates`,
+        { goldRate: 10000, silverRate: 150 },
+        { headers: { Authorization: `Bearer ${localUserToken}` } }
+      );
+      throw new Error('Expected 403 for non-admin user');
+    } catch (forbiddenErr) {
+      assert(forbiddenErr.response && forbiddenErr.response.status === 403, 'Admin endpoint must return 403 for non-admin user');
+      console.log('  Admin non-admin role protection intact (403 Forbidden): OK');
     }
 
     console.log('  ✅ TEST 8 PASSED: Admin access and user data isolation fully intact.');

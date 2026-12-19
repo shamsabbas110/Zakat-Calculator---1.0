@@ -90,15 +90,17 @@ export default function Sidebar() {
         </NavLink>
       )}
 
-      <NavLink
-        to="/admin"
-        onClick={() => setIsOpen(false)}
-        className={({ isActive }) => isActive ? 'nav-item active' : 'nav-item'}
-        style={{ marginTop: 'auto' }}
-      >
-        <Shield size={18} />
-        <span>Admin Panel</span>
-      </NavLink>
+      {isAuthenticated && user?.role === 'admin' && (
+        <NavLink
+          to="/admin"
+          onClick={() => setIsOpen(false)}
+          className={({ isActive }) => isActive ? 'nav-item active' : 'nav-item'}
+          style={{ marginTop: 'auto' }}
+        >
+          <Shield size={18} />
+          <span>Admin Panel</span>
+        </NavLink>
+      )}
     </>
   );
 

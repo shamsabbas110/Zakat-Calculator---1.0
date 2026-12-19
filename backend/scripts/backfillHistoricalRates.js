@@ -1,33 +1,14 @@
 require('dotenv').config({ path: require('path').resolve(__dirname, '../.env') });
 const axios = require('axios');
-const moment = require('moment-hijri');
-require('moment-timezone');
 
 const connectDB = require('../config/db');
 const PastRate = require('../models/PastRate');
-
-moment.locale('en');
-
-const hijriMonths = [
-  'Muharram',
-  'Safar',
-  "Rabi' al-awwal",
-  "Rabi' al-thani",
-  'Jumada al-ula',
-  'Jumada al-akhira',
-  'Rajab',
-  "Sha'ban",
-  'Ramadan',
-  'Shawwal',
-  "Dhu al-Qi'dah",
-  'Dhu al-Hijjah',
-];
-
-function getAdjustedHijriDate(date) {
-  const m = moment(date).tz('Asia/Kolkata').subtract(1, 'days');
-
-  return `${m.iDate()} ${hijriMonths[m.iMonth()]} ${m.iYear()} AH`;
-}
+const {
+  getAdjustedHijriDate,
+  getUtcDayName,
+  getTodayIstMidnightUtc,
+  carryForwardMissingWeekends
+} = require('../utils/weekendCarryForward');
 
 function parseRates(html) {
   const regex = /\[D\((\d{4}),(\d{1,2}),(\d{1,2})\),R\((\d+),(\d+)\)\]/g;
@@ -57,6 +38,11 @@ async function fetchYearRates(metal, year, headers) {
   return parseRates(response.data);
 }
 
+function getBackfillYearRange(nowIstMidnightUtc = getTodayIstMidnightUtc()) {
+  const maxYear = Math.max(2021, nowIstMidnightUtc.getUTCFullYear());
+  return { startYear: 2021, endYear: maxYear };
+}
+
 async function backfillHistoricalRates() {
   const headers = {
     'User-Agent': 'Mozilla/5.0',
@@ -65,7 +51,8 @@ async function backfillHistoricalRates() {
   await connectDB();
 
   try {
-    for (let year = 2021; year <= 2026; year++) {
+    const { startYear, endYear } = getBackfillYearRange();
+    for (let year = startYear; year <= endYear; year++) {
       console.log(`\nFetching historical rates for ${year}...`);
 
       try {
@@ -79,10 +66,7 @@ async function backfillHistoricalRates() {
 
           if (!silver) continue;
 
-          const dayName = new Intl.DateTimeFormat('en-US', {
-            weekday: 'long',
-            timeZone: 'UTC',
-          }).format(gold.date);
+          const dayName = getUtcDayName(gold.date);
 
           await PastRate.findOneAndUpdate(
             { date: gold.date },
@@ -107,6 +91,15 @@ async function backfillHistoricalRates() {
       }
     }
 
+    const weekendSummary = await carryForwardMissingWeekends({
+      startDate: '2021-01-01',
+      endDate: getTodayIstMidnightUtc()
+    });
+    console.log(`Weekend carry-forward inserted ${weekendSummary.inserted.length} missing Saturday/Sunday record(s).`);
+    if (weekendSummary.missingFridayGaps.length > 0) {
+      console.warn(`Missing Friday rates skipped (${weekendSummary.missingFridayGaps.length}):`, weekendSummary.missingFridayGaps);
+    }
+
     console.log('\nHistorical backfill completed.');
   } catch (error) {
     console.error('Backfill failed:', error.message);
@@ -117,4 +110,8 @@ async function backfillHistoricalRates() {
   }
 }
 
-backfillHistoricalRates();
+if (require.main === module) {
+  backfillHistoricalRates();
+}
+
+module.exports = { backfillHistoricalRates, getBackfillYearRange, parseRates };

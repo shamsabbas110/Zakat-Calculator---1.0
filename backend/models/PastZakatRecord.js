@@ -30,6 +30,14 @@ const pastZakatRecordSchema = new mongoose.Schema({
     type: Number,
     required: true
   },
+  yearsCount: {
+    type: Number,
+    required: false
+  },
+  underlyingWealth: {
+    type: Number,
+    required: false
+  },
   createdAt: {
     type: Date,
     default: Date.now
